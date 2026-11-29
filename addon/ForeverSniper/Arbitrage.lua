@@ -128,8 +128,8 @@ end
 if not NS.CreateFlatButton or not NS.FLAT_BACKDROP then return end
 
 local arbFrame = CreateFrame("Frame", "ForeverSniperArbitrageFrame", UIParent, "BackdropTemplate")
-arbFrame:SetSize(760, 448)
-arbFrame:SetPoint("CENTER", 0, 20)
+arbFrame:SetSize(760, 536)
+arbFrame:SetPoint("CENTER", 0, 10)
 arbFrame:SetFrameStrata("DIALOG")
 arbFrame:SetMovable(true)
 arbFrame:EnableMouse(true)
@@ -149,72 +149,49 @@ arbTitle:SetText("|cfff59e0bАрбитраж:|r |cfff8fafcДешевле вен�
 
 local arbSub = arbFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 arbSub:SetPoint("TOPLEFT", 18, -34)
-arbSub:SetText("|cff94a3b8Быстрый скан Брони и Оружия (без 15-мин КД) · 100% легально (ручная покупка)|r")
+arbSub:SetText("|cff94a3b8Броня, Оружие и Бижутерия 10–60 (зелёная++) · 100% легально (ручная покупка)|r")
 
 local arbClose = NS.CreateFlatButton(nil, arbFrame, 26, 26, "X")
 arbClose:SetPoint("TOPRIGHT", -12, -12)
 arbClose:SetScript("OnClick", function() arbFrame:Hide() end)
 
--- Filter Row + Scan CTA
-local arbFilter = "all"
-local arbResults = {}
+-- Separate state tables for Vendor and Disenchant
+local arbVendorResults = {}
+local arbDeResults = {}
 local arbScanning = false
 local arbQueue = {}
-local arbRows = {}
+local vendorRows = {}
+local deRows = {}
 
-local filterWrap = CreateFrame("Frame", nil, arbFrame)
-filterWrap:SetPoint("TOPLEFT", 18, -58)
-filterWrap:SetPoint("TOPRIGHT", -18, -58)
-filterWrap:SetHeight(28)
+-- Top Summary & Scan CTA Row
+local topCtrl = CreateFrame("Frame", nil, arbFrame)
+topCtrl:SetPoint("TOPLEFT", 18, -56)
+topCtrl:SetPoint("TOPRIGHT", -18, -56)
+topCtrl:SetHeight(28)
 
-local fBtns = {}
-local F_DEFS = {
-  { key = "all",    label = "Все находки", w = 104 },
-  { key = "vendor", label = "Вендор (0% риск)", w = 128 },
-  { key = "de",     label = "Распыл (DE)", w = 108 },
-}
+local arbVendorTotLbl = topCtrl:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+arbVendorTotLbl:SetPoint("LEFT", 2, 0)
+arbVendorTotLbl:SetJustifyH("LEFT")
+arbVendorTotLbl:SetText("|cff10b981Вендор:|r |cff64748b0 поз. (0)|r")
 
-local RenderArbRows
-local function RefreshArbFilters()
-  for _, d in ipairs(F_DEFS) do
-    local b = fBtns[d.key]
-    if b then
-      if arbFilter == d.key then
-        b:SetColors({ 0.04, 0.22, 0.32, 1 }, { 0.06, 0.30, 0.42, 1 }, { 0.06, 0.74, 0.92, 0.95 }, { 0.92, 0.98, 1 })
-      else
-        b:SetColors({ 0.07, 0.09, 0.14, 1 }, { 0.11, 0.14, 0.20, 1 }, { 1, 1, 1, 0.08 }, { 0.65, 0.74, 0.85 })
-      end
-    end
-  end
-end
+local arbDeTotLbl = topCtrl:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+arbDeTotLbl:SetPoint("LEFT", 230, 0)
+arbDeTotLbl:SetJustifyH("LEFT")
+arbDeTotLbl:SetText("|cff38bdf8Распыл:|r |cff64748b0 поз. (0)|r")
 
-local fx = 0
-for _, d in ipairs(F_DEFS) do
-  local b = NS.CreateFlatButton(nil, filterWrap, d.w, 24, d.label)
-  b:SetPoint("LEFT", fx, 0)
-  b:SetScript("OnClick", function()
-    arbFilter = d.key
-    RefreshArbFilters()
-    if RenderArbRows then RenderArbRows() end
-  end)
-  fBtns[d.key] = b
-  fx = fx + d.w + 6
-end
-RefreshArbFilters()
-
-local arbStatus = filterWrap:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+local arbStatus = topCtrl:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 arbStatus:SetPoint("RIGHT", -206, 0)
 arbStatus:SetJustifyH("RIGHT")
 arbStatus:SetText("|cff64748bГотов к скану|r")
 
-local arbScanBtn = NS.CreateFlatButton(nil, filterWrap, 196, 26, "СКАНИРОВАТЬ ВЕНДОР / РАСПЫЛ")
+local arbScanBtn = NS.CreateFlatButton(nil, topCtrl, 196, 26, "СКАНИРОВАТЬ ВЕНДОР / РАСПЫЛ")
 arbScanBtn:SetPoint("RIGHT", 0, 0)
 arbScanBtn:SetColors({ 0.04, 0.15, 0.22, 1 }, { 0.06, 0.22, 0.32, 1 }, { 0.06, 0.74, 0.92, 0.88 }, { 0.88, 0.97, 1 })
 
--- Table Header (shifted slightly down to make room for sleek progress bar)
+-- Progress Bar
 local progWrap = CreateFrame("Frame", nil, arbFrame, "BackdropTemplate")
-progWrap:SetPoint("TOPLEFT", 18, -90)
-progWrap:SetPoint("TOPRIGHT", -18, -90)
+progWrap:SetPoint("TOPLEFT", 18, -88)
+progWrap:SetPoint("TOPRIGHT", -18, -88)
 progWrap:SetHeight(24)
 progWrap:SetBackdrop(NS.FLAT_BACKDROP)
 progWrap:SetBackdropColor(0.06, 0.075, 0.11, 1)
@@ -261,105 +238,128 @@ local function SetArbProgress(pct, leftText, isDone)
   progPct:SetText((isDone and "|cff10b981" or "|cff38bdf8") .. p .. "%|r")
 end
 
-local tblBox = CreateFrame("Frame", nil, arbFrame, "BackdropTemplate")
-tblBox:SetPoint("TOPLEFT", 18, -120)
-tblBox:SetPoint("BOTTOMRIGHT", -18, 16)
-tblBox:SetBackdrop(NS.FLAT_BACKDROP)
-if NS.ApplyRoundedSurface then NS.ApplyRoundedSurface(tblBox, "panel") end
-tblBox:SetBackdropColor(0.072, 0.082, 0.114, 1)
-tblBox:SetBackdropBorderColor(1, 1, 1, 0.06)
+-- Helper to build a clean standalone Arbitrage section (Vendor OR Disenchant)
+local function BuildArbSection(topY, heightPx, titleHex, titleText, targetColTitle, emptyText, accentR, accentG, accentB)
+  local box = CreateFrame("Frame", nil, arbFrame, "BackdropTemplate")
+  box:SetPoint("TOPLEFT", 18, topY)
+  box:SetPoint("TOPRIGHT", -18, topY)
+  box:SetHeight(heightPx)
+  box:SetBackdrop(NS.FLAT_BACKDROP)
+  if NS.ApplyRoundedSurface then NS.ApplyRoundedSurface(box, "panel") end
+  box:SetBackdropColor(0.072, 0.082, 0.114, 1)
+  box:SetBackdropBorderColor(accentR, accentG, accentB, 0.28)
 
-local function MakeHdr(x, w, txt, align)
-  local fs = tblBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  fs:SetPoint("TOPLEFT", x, -8)
-  fs:SetWidth(w)
-  fs:SetJustifyH(align or "LEFT")
-  fs:SetText("|cff94a3b8" .. txt .. "|r")
-end
-MakeHdr(12,  250, "Предмет", "LEFT")
-MakeHdr(268, 76,  "Тип", "CENTER")
-MakeHdr(350, 100, "Цена АХ", "RIGHT")
-MakeHdr(456, 105, "Вендор / Распыл", "RIGHT")
-MakeHdr(566, 86,  "Профит", "RIGHT")
-MakeHdr(658, 56,  "АХ", "CENTER")
+  local secTitle = box:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  secTitle:SetPoint("TOPLEFT", 12, -8)
+  secTitle:SetText(titleHex .. titleText .. "|r")
 
-local arbScroll = CreateFrame("ScrollFrame", nil, tblBox, "UIPanelScrollFrameTemplate")
-arbScroll:SetPoint("TOPLEFT", 6, -26)
-arbScroll:SetPoint("BOTTOMRIGHT", -24, 8)
-local arbContent = CreateFrame("Frame", nil, arbScroll)
-arbContent:SetSize(690, 10)
-arbScroll:SetScrollChild(arbContent)
+  local secProfit = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  secProfit:SetPoint("TOPRIGHT", -12, -9)
+  secProfit:SetJustifyH("RIGHT")
+  secProfit:SetText("|cff64748b0 поз.|r")
 
-local arbEmpty = tblBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-arbEmpty:SetPoint("CENTER", 0, -6)
-arbEmpty:SetText("|cff64748bОткройте аукцион и нажмите «СКАНИРОВАТЬ ВЕНДОР / РАСПЫЛ»|r")
+  local div = box:CreateTexture(nil, "ARTWORK")
+  div:SetHeight(1)
+  div:SetPoint("TOPLEFT", 8, -26)
+  div:SetPoint("TOPRIGHT", -8, -26)
+  div:SetColorTexture(accentR, accentG, accentB, 0.22)
 
-RenderArbRows = function()
-  local fmt = NS.FormatCoins or function(c) return tostring(c) .. "c" end
-  local list = {}
-  for _, rec in ipairs(arbResults) do
-    if arbFilter == "all" or rec.kind == arbFilter then
-      table.insert(list, rec)
-    end
+  local function MakeHdr(x, w, txt, align)
+    local fs = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    fs:SetPoint("TOPLEFT", x, -31)
+    fs:SetWidth(w)
+    fs:SetJustifyH(align or "LEFT")
+    fs:SetText("|cff94a3b8" .. txt .. "|r")
   end
+  MakeHdr(12,  295, "Предмет", "LEFT")
+  MakeHdr(314, 108, "Цена АХ", "RIGHT")
+  MakeHdr(428, 114, targetColTitle, "RIGHT")
+  MakeHdr(548, 104, "Профит", "RIGHT")
+  MakeHdr(658, 56,  "АХ", "CENTER")
+
+  local scroll = CreateFrame("ScrollFrame", nil, box, "UIPanelScrollFrameTemplate")
+  scroll:SetPoint("TOPLEFT", 6, -48)
+  scroll:SetPoint("BOTTOMRIGHT", -24, 6)
+  local content = CreateFrame("Frame", nil, scroll)
+  content:SetSize(690, 10)
+  scroll:SetScrollChild(content)
+
+  local empty = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  empty:SetPoint("CENTER", 0, -14)
+  empty:SetText("|cff64748b" .. emptyText .. "|r")
+
+  return { box = box, secProfit = secProfit, content = content, empty = empty }
+end
+
+-- Two dedicated stacked tables: TOP = Vendor (0% risk), BOTTOM = Disenchant (DE net)
+local vendorSec = BuildArbSection(-118, 186, "|cff10b981", "ВЕНДОР (0% риск — сдать торговцу)", "Вендор", "Лотов дешевле вендора пока не найдено", 0.06, 0.76, 0.52)
+local deSec     = BuildArbSection(-312, 208, "|cff38bdf8", "РАСПЫЛ (DE · нетто -5% комиссия АХ)", "Ожид. распыл", "Лотов дешевле распыления пока не найдено", 0.06, 0.74, 0.92)
+
+local function RenderSectionList(sec, rowsPool, list, isVendor)
+  local fmt = NS.FormatCoins or function(c) return tostring(c) .. "c" end
   table.sort(list, function(a, b) return (a.profit or 0) > (b.profit or 0) end)
 
-  for _, r in ipairs(arbRows) do r:Hide() end
-  if #list == 0 then
-    arbEmpty:Show()
-    arbContent:SetHeight(10)
-    return
-  end
-  arbEmpty:Hide()
+  local sumProfit = 0
+  for _, rec in ipairs(list) do sumProfit = sumProfit + (rec.profit or 0) end
 
-  local rowH = 26
+  if #list > 0 then
+    local colHex = isVendor and "|cff10b981" or "|cff38bdf8"
+    sec.secProfit:SetText(string.format("|cfff8fafc%d поз.|r · Сумм. профит: %s+%s|r", #list, colHex, fmt(sumProfit)))
+  else
+    sec.secProfit:SetText("|cff64748b0 поз.|r")
+  end
+
+  for _, r in ipairs(rowsPool) do r:Hide() end
+  if #list == 0 then
+    sec.empty:Show()
+    sec.content:SetHeight(10)
+    return sumProfit
+  end
+  sec.empty:Hide()
+
+  local rowH = 25
   for i, rec in ipairs(list) do
-    if i > 60 then break end
-    local row = arbRows[i]
+    if i > 50 then break end
+    local row = rowsPool[i]
     if not row then
-      row = CreateFrame("Frame", nil, arbContent, "BackdropTemplate")
+      row = CreateFrame("Frame", nil, sec.content, "BackdropTemplate")
       row:SetSize(688, rowH - 2)
       row:SetBackdrop(NS.FLAT_BACKDROP)
       row:SetBackdropColor(0.055, 0.068, 0.105, 0.95)
       row:SetBackdropBorderColor(1, 1, 1, 0.04)
 
       row.ico = row:CreateTexture(nil, "ARTWORK")
-      row.ico:SetSize(18, 18); row.ico:SetPoint("LEFT", 6, 0)
+      row.ico:SetSize(17, 17); row.ico:SetPoint("LEFT", 6, 0)
       row.ico:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
       row.nm = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-      row.nm:SetPoint("LEFT", 28, 0); row.nm:SetWidth(232); row.nm:SetJustifyH("LEFT"); row.nm:SetWordWrap(false)
-
-      row.kind = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-      row.kind:SetPoint("LEFT", 262, 0); row.kind:SetWidth(76); row.kind:SetJustifyH("CENTER")
+      row.nm:SetPoint("LEFT", 28, 0); row.nm:SetWidth(276); row.nm:SetJustifyH("LEFT"); row.nm:SetWordWrap(false)
 
       row.ah = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-      row.ah:SetPoint("LEFT", 344, 0); row.ah:SetWidth(100); row.ah:SetJustifyH("RIGHT")
+      row.ah:SetPoint("LEFT", 308, 0); row.ah:SetWidth(108); row.ah:SetJustifyH("RIGHT")
 
       row.val = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-      row.val:SetPoint("LEFT", 450, 0); row.val:SetWidth(105); row.val:SetJustifyH("RIGHT")
+      row.val:SetPoint("LEFT", 422, 0); row.val:SetWidth(114); row.val:SetJustifyH("RIGHT")
 
       row.prof = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-      row.prof:SetPoint("LEFT", 560, 0); row.prof:SetWidth(86); row.prof:SetJustifyH("RIGHT")
+      row.prof:SetPoint("LEFT", 542, 0); row.prof:SetWidth(104); row.prof:SetJustifyH("RIGHT")
 
-      row.goBtn = NS.CreateFlatButton(nil, row, 52, 20, "Найти")
+      row.goBtn = NS.CreateFlatButton(nil, row, 52, 19, "Найти")
       row.goBtn:SetPoint("RIGHT", -4, 0)
-      row.goBtn:SetColors({ 0.04, 0.17, 0.13, 1 }, { 0.06, 0.25, 0.18, 1 }, { 0.06, 0.76, 0.52, 0.85 }, { 0.88, 1, 0.94 })
-
-      arbRows[i] = row
+      if isVendor then
+        row.goBtn:SetColors({ 0.04, 0.17, 0.13, 1 }, { 0.06, 0.25, 0.18, 1 }, { 0.06, 0.76, 0.52, 0.85 }, { 0.88, 1, 0.94 })
+      else
+        row.goBtn:SetColors({ 0.04, 0.15, 0.22, 1 }, { 0.06, 0.22, 0.32, 1 }, { 0.06, 0.74, 0.92, 0.85 }, { 0.88, 0.97, 1 })
+      end
+      rowsPool[i] = row
     end
 
     row:SetPoint("TOPLEFT", 0, -((i - 1) * rowH))
     row.ico:SetTexture(rec.icon or 134400)
     row.nm:SetText(rec.name or ("#" .. tostring(rec.itemID)))
-    if rec.kind == "vendor" then
-      row.kind:SetText("|cff10b981ВЕНДОР|r")
-    else
-      row.kind:SetText("|cff38bdf8РАСПЫЛ|r")
-    end
     row.ah:SetText(fmt(rec.minPrice))
     row.val:SetText(fmt(rec.targetVal))
-    row.prof:SetText("|cff10b981+" .. fmt(rec.profit) .. "|r")
+    row.prof:SetText((isVendor and "|cff10b981+" or "|cff38bdf8+") .. fmt(rec.profit) .. "|r")
 
     local capturedKey = rec.itemKey
     row.goBtn:SetScript("OnClick", function()
@@ -373,14 +373,21 @@ RenderArbRows = function()
     end)
     row:Show()
   end
-  arbContent:SetHeight(math.min(60, #list) * rowH + 6)
+  sec.content:SetHeight(math.min(50, #list) * rowH + 6)
+  return sumProfit
+end
+
+local function RenderArbRows()
+  local fmt = NS.FormatCoins or function(c) return tostring(c) .. "c" end
+  local vSum = RenderSectionList(vendorSec, vendorRows, arbVendorResults, true)
+  local dSum = RenderSectionList(deSec, deRows, arbDeResults, false)
+  arbVendorTotLbl:SetText(string.format("|cff10b981Вендор:|r |cfff8fafc%d|r поз. %s", #arbVendorResults, vSum > 0 and ("|cff10b981(+" .. fmt(vSum) .. ")|r") or "|cff64748b(0)|r"))
+  arbDeTotLbl:SetText(string.format("|cff38bdf8Распыл:|r |cfff8fafc%d|r поз. %s", #arbDeResults, dSum > 0 and ("|cff38bdf8(+" .. fmt(dSum) .. ")|r") or "|cff64748b(0)|r"))
 end
 
 -- Browse Scanner Engine (Armor + Weapons + Jewelry, 10-60, Green++)
 local arbScannedMap = {}
 local arbScannedTotal = 0
-local arbVendorCount = 0
-local arbDeCount = 0
 
 local function ProcessBrowseResults()
   if not C_AuctionHouse then return 0, 0 end
@@ -390,8 +397,9 @@ local function ProcessBrowseResults()
   end
   if type(results) ~= "table" then return 0, 0 end
 
-  local seenFound = {}
-  for _, existing in ipairs(arbResults) do seenFound[existing.keyStr] = true end
+  local seenVendor, seenDe = {}, {}
+  for _, existing in ipairs(arbVendorResults) do seenVendor[existing.keyStr] = true end
+  for _, existing in ipairs(arbDeResults) do seenDe[existing.keyStr] = true end
 
   local uncached = 0
   local batchCnt = #results
@@ -405,7 +413,7 @@ local function ProcessBrowseResults()
         arbScannedMap[keyStr] = true
         arbScannedTotal = arbScannedTotal + 1
       end
-      if not seenFound[keyStr] and SafeGetItemInfo then
+      if (not seenVendor[keyStr] or not seenDe[keyStr]) and SafeGetItemInfo then
         local name, link, quality, _, _, _, _, _, _, icon = SafeGetItemInfo(ik.itemID)
         if not name then
           uncached = uncached + 1
@@ -416,20 +424,19 @@ local function ProcessBrowseResults()
           local deNet, vendor = ComputeExpectedDE(ik.itemID, link or ik.itemID)
           local vendorProfit = vendor - minP
           local deProfit = deNet - minP
-          if vendor > 0 and vendorProfit >= 100 then
-            seenFound[keyStr] = true
-            arbVendorCount = arbVendorCount + 1
-            table.insert(arbResults, {
+          if not seenVendor[keyStr] and vendor > 0 and vendorProfit >= 100 then
+            seenVendor[keyStr] = true
+            table.insert(arbVendorResults, {
               keyStr = keyStr, itemID = ik.itemID, itemKey = ik,
-              name = name, icon = icon, kind = "vendor",
+              name = name, icon = icon,
               minPrice = minP, targetVal = vendor, profit = vendorProfit,
             })
-          elseif deNet > 0 and deProfit >= 2500 and minP <= deNet * 0.90 then
-            seenFound[keyStr] = true
-            arbDeCount = arbDeCount + 1
-            table.insert(arbResults, {
+          end
+          if not seenDe[keyStr] and deNet > 0 and deProfit >= 2500 and minP <= deNet * 0.90 then
+            seenDe[keyStr] = true
+            table.insert(arbDeResults, {
               keyStr = keyStr, itemID = ik.itemID, itemKey = ik,
-              name = name, icon = icon, kind = "de",
+              name = name, icon = icon,
               minPrice = minP, targetVal = deNet, profit = deProfit,
             })
           end
@@ -453,8 +460,8 @@ local MAX_PAGES_PER_STEP = 3
 
 local function FormatArbSummary(prefix)
   return string.format(
-    "%s |cff94a3b8· Отсканировано:|r |cfff8fafc%d|r |cff94a3b8· Найдено:|r |cff10b981%d|r |cff64748b(В:%d / Р:%d)|r",
-    prefix, arbScannedTotal, #arbResults, arbVendorCount, arbDeCount
+    "%s |cff94a3b8· Отсканировано:|r |cfff8fafc%d|r |cff94a3b8· Вендор:|r |cff10b981%d|r |cff94a3b8· Распыл:|r |cff38bdf8%d|r",
+    prefix, arbScannedTotal, #arbVendorResults, #arbDeResults
   )
 end
 
@@ -487,7 +494,7 @@ local function SendNextStep()
   end
   local step = table.remove(arbQueue, 1)
   if not step then
-    StopArbScan(string.format("|cff10b981Готово: %d|r", #arbResults), true)
+    StopArbScan(string.format("|cff10b981В:%d · Р:%d|r", #arbVendorResults, #arbDeResults), true)
     return
   end
   arbCurStep = step
@@ -605,11 +612,10 @@ arbScanBtn:SetScript("OnClick", function()
     StopArbScan("|cfff59e0bОстановлено|r", false)
     return
   end
-  arbResults = {}
+  arbVendorResults = {}
+  arbDeResults = {}
   arbScannedMap = {}
   arbScannedTotal = 0
-  arbVendorCount = 0
-  arbDeCount = 0
   arbDoneSteps = 0
   arbRetryCacheAt = 0
   RenderArbRows()
