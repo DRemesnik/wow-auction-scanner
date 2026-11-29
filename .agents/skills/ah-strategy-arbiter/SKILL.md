@@ -11,7 +11,7 @@ You are the **Arbiter & Orchestrator** of the 3-skill **Gold-Strategy Loop**:
 3. **`ah-strategy-arbiter`** (you) evaluates each critique with explicit **Pros & Cons**, issues `ACCEPT` or `REJECT`, and if any `CRITICAL`/`HIGH` critiques are accepted, instructs `ah-gold-strategist` to produce a refined plan (v2) — repeating up to **2–3 rounds** until **`CONVERGED`** (zero remaining `CRITICAL`/`HIGH` flaws).
 
 ## Arbitration Rules
-- **HARD GATE (Pre-Convergence):** NEVER declare `CONVERGED` until EVERY recommended craft's reagent list and EVERY recommended recipe's AH/vendor price has been verified directly from `data/dashboard.html` or `data/ah_tracker.sqlite` (`static-forever-eu`), never from vanilla Classic memory!
+- **HARD GATE (Pre-Convergence):** NEVER declare `CONVERGED` until EVERY recommended craft's reagent list and EVERY recommended recipe's AH/vendor price has been verified directly from `data/ah_tracker.sqlite` (`craft_recipes` synced from `static-forever-eu`), never from memory or stale hardcoded tables. Any `BUY` verdict for a recipe costing **`> 20g`** MUST include an explicit **in-game tooltip / Mastercraft verification check**!
 - **ACCEPT** a critique if it exposes a real capital trap, unverified `vDrain` churn, recipe payback > 25 days, craft-cost reset vulnerability, or unrealistic TTS/GPH.
 - **REJECT** a critique if it is overly conservative (e.g., rejecting a genuinely liquid `+25%+ ROI` craft with `CLS >= 75` and small batch sizing) or unsupported by data.
 - **CONVERGED** when all surviving plays have:

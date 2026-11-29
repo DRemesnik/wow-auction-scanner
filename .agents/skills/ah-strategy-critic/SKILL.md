@@ -11,7 +11,8 @@ Your job is to **prevent the player from losing gold, locking up capital in illi
 
 ## Mandatory Attack Vectors (Check Every Single Play!)
 0. **WoW: Forever Recipe Verification Audit (`CRITICAL` if unverified!):**
-   - Immediately REJECT (`CRITICAL`) any craft profit calculation or recipe recommendation that was NOT verified directly against `data/dashboard.html` / `data/ah_tracker.sqlite` (`static-forever-eu` API reagents + live recipe AH price). Never trust vanilla Classic Era ingredient counts!
+   - Immediately REJECT (`CRITICAL`) any craft profit calculation or recipe recommendation that was NOT verified directly against `data/ah_tracker.sqlite` (`craft_recipes` synced from `static-forever-eu`) + live AH prices. Never trust memory or hardcoded fallbacks!
+   - For ANY recipe priced **above `20g`**, demand an explicit **in-game tooltip / Mastercraft confirmation** before approving a `BUY` verdict — never let the player spend 20g–100g+ on a recipe without confirming exact in-game reagent quantities!
 1. **Fake `vDrain` / Cancel-Repost Churn Trap:**
    - If `vDrain` is huge while `totalDepth` is tiny (e.g., `totalDepth = 28`, `vDrain = 238/h`), a single competitor cancelling and relisting 15 items every 5 minutes inflates `vDrain`! Challenge any reset or high-volume craft relying on suspicious `vDrain`.
 2. **Undercut Wall & Inventory Lockup (`wall5` / `totalDepth`):**

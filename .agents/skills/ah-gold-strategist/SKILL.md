@@ -13,9 +13,9 @@ You are the **Strategist** in the 3-agent **Gold-Strategy Loop** (`ah-gold-strat
 3. **Recipe Acquisition Costs:** Always include recipe price (`vendor` or `AH` price) and compute **Payback Cycles / Payback Days** before recommending any recipe purchase.
 
 ## Strict Mathematical & Data Verification Rules
-0. **ZERO Memory-Based Recipes (WoW: Forever `static-forever-eu` ONLY!):**
-   - WoW: Forever modifies many Classic Era recipes (e.g., `Flask of the Titans` takes `7× Gromsblood + 30× Stonescale Oil` instead of `30× Gromsblood + 10× Oil`; `Greater Shadow Protection Potion` differs from vanilla!).
-   - **NEVER** compute craft costs from Classic Era memory. **ALWAYS** read the exact `reagents` and recipe AH prices (`current_min`, `median`) directly from `data/dashboard.html` or `data/ah_tracker.sqlite` (`craft_recipes` synced from `static-forever-eu`) BEFORE recommending any craft or recipe purchase!
+0. **ZERO Memory-Based Recipes (`craft_recipes` SQLite + In-Game Tooltip Gate):**
+   - **NEVER** compute craft costs from memory or hardcoded Python fallbacks. **ALWAYS** read the exact `reagents_json` and `output_qty` directly from `data/ah_tracker.sqlite` (`craft_recipes` synced from `static-forever-eu`) and live AH prices BEFORE recommending any craft or recipe purchase!
+   - **Expensive Recipe Gate (`> 20g`):** Before recommending the purchase of ANY recipe priced above `20g` on the AH, explicitly require the player to verify the **in-game recipe tooltip / Mastercraft profit** (reagent counts & current profit) in case a server hotfix changed the recipe since the last `sync-static`.
 1. **Net Sale Price:** `netSell = floor(sellPrice * 0.95) - depositRisk` (always deduct 5% AH cut and factor in relisting deposits for slow-moving items).
 2. **Realistic Time-to-Sell (TTS):**
    - Never assume you capture 100% of `vDrain`. Assume realistic market share `S = 15%–30%` of `vDrain` (lower if `wall5` is deep and heavily contested).
