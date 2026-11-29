@@ -373,14 +373,15 @@ RenderArbRows = function()
   arbContent:SetHeight(math.min(60, #list) * rowH + 6)
 end
 
--- Browse Scanner Engine (Armor + Weapons, Uncommon & Rare)
+-- Browse Scanner Engine (Armor + Weapons + Jewelry, 10-60, Green++)
 local function ProcessBrowseResults()
-  if not C_AuctionHouse or not C_AuctionHouse.GetBrowseResults then return end
+  if not C_AuctionHouse or not C_AuctionHouse.GetBrowseResults then return 0 end
   local results = C_AuctionHouse.GetBrowseResults()
-  if not results then return end
+  if not results then return 0 end
   local seen = {}
   for _, existing in ipairs(arbResults) do seen[existing.keyStr] = true end
 
+  local uncached = 0
   for _, r in ipairs(results) do
     local ik = r.itemKey
     local minP = tonumber(r.minPrice) or 0
@@ -388,28 +389,36 @@ local function ProcessBrowseResults()
       local keyStr = tostring(ik.itemID) .. ":" .. tostring(ik.itemSuffix or 0)
       if not seen[keyStr] then
         local name, link, quality, _, _, _, _, _, _, icon = GetItemInfo(ik.itemID)
-        local deNet, vendor = ComputeExpectedDE(ik.itemID, link or ik.itemID)
-        local vendorProfit = vendor - minP
-        local deProfit = deNet - minP
-        if vendor > 0 and vendorProfit >= 100 then
-          seen[keyStr] = true
-          table.insert(arbResults, {
-            keyStr = keyStr, itemID = ik.itemID, itemKey = ik,
-            name = name, icon = icon, kind = "vendor",
-            minPrice = minP, targetVal = vendor, profit = vendorProfit,
-          })
-        elseif deNet > 0 and deProfit >= 2500 and minP <= deNet * 0.90 then
-          seen[keyStr] = true
-          table.insert(arbResults, {
-            keyStr = keyStr, itemID = ik.itemID, itemKey = ik,
-            name = name, icon = icon, kind = "de",
-            minPrice = minP, targetVal = deNet, profit = deProfit,
-          })
+        if not name then
+          uncached = uncached + 1
+          if C_Item and C_Item.RequestLoadItemDataByID then
+            pcall(C_Item.RequestLoadItemDataByID, ik.itemID)
+          end
+        else
+          local deNet, vendor = ComputeExpectedDE(ik.itemID, link or ik.itemID)
+          local vendorProfit = vendor - minP
+          local deProfit = deNet - minP
+          if vendor > 0 and vendorProfit >= 100 then
+            seen[keyStr] = true
+            table.insert(arbResults, {
+              keyStr = keyStr, itemID = ik.itemID, itemKey = ik,
+              name = name, icon = icon, kind = "vendor",
+              minPrice = minP, targetVal = vendor, profit = vendorProfit,
+            })
+          elseif deNet > 0 and deProfit >= 2500 and minP <= deNet * 0.90 then
+            seen[keyStr] = true
+            table.insert(arbResults, {
+              keyStr = keyStr, itemID = ik.itemID, itemKey = ik,
+              name = name, icon = icon, kind = "de",
+              minPrice = minP, targetVal = deNet, profit = deProfit,
+            })
+          end
         end
       end
     end
   end
   RenderArbRows()
+  return #results, uncached
 end
 
 local arbNextScheduled = false
@@ -418,6 +427,8 @@ local arbDoneSteps = 0
 local arbCurStep = nil
 local arbCurPage = 0
 local arbScannedLots = 0
+local arbStepSeq = 0
+local arbPageProcessedSeq = 0
 local MAX_PAGES_PER_STEP = 3
 
 local function StopArbScan(statusMsg, isDone)
@@ -425,10 +436,57 @@ local function StopArbScan(statusMsg, isDone)
   arbNextScheduled = false
   arbQueue = {}
   arbCurStep = nil
+  arbStepSeq = arbStepSeq + 1
   arbScanBtn:SetLabel("СКАНИРОВАТЬ ВЕНДОР / РАСПЫЛ")
   if statusMsg then arbStatus:SetText(statusMsg) end
   if isDone then
     SetArbProgress(100, string.format("|cff10b981Скан завершён · Проверено %d лотов · Найдено: %d|r", arbScannedLots, #arbResults), true)
+  end
+end
+
+local RequestNextPageOrStep
+
+local function HandleBrowsePageArrived(seqExpected)
+  if not arbScanning then return end
+  if seqExpected and seqExpected ~= arbStepSeq then return end
+  if arbPageProcessedSeq == arbStepSeq then return end
+
+  local cnt, uncached = ProcessBrowseResults()
+  -- If items are still loading into client cache on first hit, retry once after 0.45s
+  if (uncached or 0) > 0 and C_Timer and C_Timer.After then
+    local retrySeq = arbStepSeq
+    C_Timer.After(0.45, function()
+      if arbScanning and retrySeq == arbStepSeq then
+        ProcessBrowseResults()
+      end
+    end)
+  end
+
+  arbPageProcessedSeq = arbStepSeq
+  if cnt > 0 then arbScannedLots = arbScannedLots + cnt end
+  if arbCurStep then
+    local stepBase = (arbTotalSteps > 0) and ((arbDoneSteps - 1) / arbTotalSteps) or 0
+    local pageFrac = arbCurPage / (MAX_PAGES_PER_STEP * math.max(1, arbTotalSteps))
+    SetArbProgress((stepBase + pageFrac) * 100, string.format("|cff38bdf8Шаг %d/%d:|r |cfff8fafc%s|r |cff94a3b8(стр. %d/%d · проверено %d · найдено %d)|r",
+      arbDoneSteps, arbTotalSteps, arbCurStep.label, arbCurPage, MAX_PAGES_PER_STEP, arbScannedLots, #arbResults), false)
+  end
+  if C_Timer and C_Timer.After then
+    if not arbNextScheduled then
+      arbNextScheduled = true
+      C_Timer.After(0.95, RequestNextPageOrStep)
+    end
+  else
+    RequestNextPageOrStep()
+  end
+end
+
+local function ArmBrowseWatchdog(seq)
+  if C_Timer and C_Timer.After then
+    C_Timer.After(1.6, function()
+      if arbScanning and seq == arbStepSeq and arbPageProcessedSeq ~= seq then
+        HandleBrowsePageArrived(seq)
+      end
+    end)
   end
 end
 
@@ -453,24 +511,27 @@ local function NextBrowseStep()
   arbCurStep = step
   arbCurPage = 1
   arbDoneSteps = arbDoneSteps + 1
+  arbStepSeq = arbStepSeq + 1
   local pct = (arbTotalSteps > 0) and (((arbDoneSteps - 1) / arbTotalSteps) * 100) or 0
   arbStatus:SetText(string.format("|cff38bdf8Шаг %d/%d|r", arbDoneSteps, arbTotalSteps))
   SetArbProgress(pct, string.format("|cff38bdf8Шаг %d/%d:|r |cfff8fafc%s|r |cff94a3b8(стр. 1/%d · проверено %d · найдено %d)|r",
     arbDoneSteps, arbTotalSteps, step.label, MAX_PAGES_PER_STEP, arbScannedLots, #arbResults), false)
   local clsFilter = { classID = step.classID }
   if step.subClassID ~= nil then clsFilter.subClassID = step.subClassID end
+  local sortPrice = (Enum and Enum.AuctionHouseSortOrder and (Enum.AuctionHouseSortOrder.Price or Enum.AuctionHouseSortOrder.Buyout)) or 0
   local query = {
     searchString = "",
-    sorts = { { sortOrder = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0, reverseSort = false } },
+    sorts = { { sortOrder = sortPrice, reverseSort = false } },
     filters = step.filters or {},
     itemClassFilters = { clsFilter },
     minLevel = step.minLevel,
     maxLevel = step.maxLevel,
   }
   pcall(C_AuctionHouse.SendBrowseQuery, query)
+  ArmBrowseWatchdog(arbStepSeq)
 end
 
-local function RequestNextPageOrStep()
+RequestNextPageOrStep = function()
   arbNextScheduled = false
   if not arbScanning or not state.ahOpen or not C_AuctionHouse then
     StopArbScan("|cff64748bОстановлено|r", false)
@@ -486,21 +547,23 @@ local function RequestNextPageOrStep()
       return
     end
     arbCurPage = arbCurPage + 1
+    arbStepSeq = arbStepSeq + 1
     local stepBase = (arbTotalSteps > 0) and ((arbDoneSteps - 1) / arbTotalSteps) or 0
     local pageFrac = (arbCurPage - 1) / (MAX_PAGES_PER_STEP * math.max(1, arbTotalSteps))
     SetArbProgress((stepBase + pageFrac) * 100, string.format("|cff38bdf8Шаг %d/%d:|r |cfff8fafc%s|r |cff94a3b8(стр. %d/%d · проверено %d · найдено %d)|r",
       arbDoneSteps, arbTotalSteps, arbCurStep.label, arbCurPage, MAX_PAGES_PER_STEP, arbScannedLots, #arbResults), false)
     pcall(C_AuctionHouse.RequestMoreBrowseResults)
+    ArmBrowseWatchdog(arbStepSeq)
   else
     NextBrowseStep()
   end
 end
 
 local arbEvt = CreateFrame("Frame")
-arbEvt:RegisterEvent("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
-arbEvt:RegisterEvent("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
-arbEvt:RegisterEvent("AUCTION_HOUSE_CLOSED")
-arbEvt:RegisterEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+pcall(arbEvt.RegisterEvent, arbEvt, "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+pcall(arbEvt.RegisterEvent, arbEvt, "AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
+pcall(arbEvt.RegisterEvent, arbEvt, "AUCTION_HOUSE_CLOSED")
+pcall(arbEvt.RegisterEvent, arbEvt, "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
 arbEvt:SetScript("OnEvent", function(_, event)
   if event == "AUCTION_HOUSE_CLOSED" then
     if arbScanning then StopArbScan("|cff64748bАукцион закрыт|r", false) end
@@ -514,23 +577,7 @@ arbEvt:SetScript("OnEvent", function(_, event)
     end
     return
   end
-  local prevCnt = C_AuctionHouse and C_AuctionHouse.GetBrowseResults and #(C_AuctionHouse.GetBrowseResults() or {}) or 0
-  if prevCnt > 0 then arbScannedLots = arbScannedLots + prevCnt end
-  ProcessBrowseResults()
-  if arbCurStep then
-    local stepBase = (arbTotalSteps > 0) and ((arbDoneSteps - 1) / arbTotalSteps) or 0
-    local pageFrac = arbCurPage / (MAX_PAGES_PER_STEP * math.max(1, arbTotalSteps))
-    SetArbProgress((stepBase + pageFrac) * 100, string.format("|cff38bdf8Шаг %d/%d:|r |cfff8fafc%s|r |cff94a3b8(стр. %d/%d · проверено %d · найдено %d)|r",
-      arbDoneSteps, arbTotalSteps, arbCurStep.label, arbCurPage, MAX_PAGES_PER_STEP, arbScannedLots, #arbResults), false)
-  end
-  if C_Timer and C_Timer.After then
-    if not arbNextScheduled then
-      arbNextScheduled = true
-      C_Timer.After(0.95, RequestNextPageOrStep)
-    end
-  else
-    RequestNextPageOrStep()
-  end
+  HandleBrowsePageArrived(arbStepSeq)
 end)
 
 arbScanBtn:SetScript("OnClick", function()
