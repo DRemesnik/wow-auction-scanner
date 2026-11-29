@@ -5383,6 +5383,9 @@ f:SetScript("OnUpdate", function()
   if state.queryInFlight then
     local inFlightTo = math.max(1.2, ((state.avgRttMs or 150) / 1000) * 3.0 + 0.5)
     if (now - (state.querySentAt or 0)) < inFlightTo then return end
+    if state.scanMode == "scanner" and state.queryItemID and NS.MarkScannerItemAttempted then
+      NS.MarkScannerItemAttempted(state.queryItemID)
+    end
     state.queryInFlight = false
   end
   local breathSec, minInt = f._getCalibrated(now)
@@ -5585,6 +5588,9 @@ local function TryInstantNextQuery()
   if state.queryInFlight then
     local inFlightTo = math.max(1.2, ((state.avgRttMs or 150) / 1000) * 3.0 + 0.5)
     if (now - (state.querySentAt or 0)) < inFlightTo then return end
+    if state.scanMode == "scanner" and state.queryItemID and NS.MarkScannerItemAttempted then
+      NS.MarkScannerItemAttempted(state.queryItemID)
+    end
     state.queryInFlight = false
   end
   local breathSec, minInt = f._getCalibrated(now)

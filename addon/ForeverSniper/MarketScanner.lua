@@ -385,9 +385,39 @@ NS.OnScannerItem = function(itemKey, itemID)
       end
     end
   end
+  if not p1 or p1 <= 0 then
+    local db = EnsureMarketDB()
+    local nowSys = time and time() or 0
+    local rec = db[itemID]
+    if not rec then
+      rec = { p1 = 0, p2 = 0, scans = 0, firstSeenAt = nowSys }
+      db[itemID] = rec
+    end
+    rec.totalDepth = num
+    rec.tiers = num
+    rec.wallQty = 0
+    rec.scans = (rec.scans or 0) + 1
+    rec.updatedAt = nowSys
+    return
+  end
   if not p2 then p2 = p1 end
   local spreadPct = (p1 and p1 > 0 and p2) and (((p2 - p1) / p1) * 100) or 0
   UpdateMarketMetrics(itemID, p1, 1, p2, num, num, wallQty, spreadPct, wall10Qty, wall15Qty, resetCost15)
+end
+
+-- Mark timed-out / non-existent / unresponsive itemIDs so Stage 1/2 never stalls at N-1/N
+NS.MarkScannerItemAttempted = function(itemID)
+  if not itemID then return end
+  local db = EnsureMarketDB()
+  local nowSys = time and time() or 0
+  local rec = db[itemID]
+  if not rec then
+    rec = { p1 = 0, p2 = 0, totalDepth = 0, tiers = 0, wallQty = 0, scans = 0, firstSeenAt = nowSys }
+    db[itemID] = rec
+  end
+  rec.scans = (rec.scans or 0) + 1
+  rec.updatedAt = nowSys
+  rec.confidence = ComputeConfidence(rec, nowSys)
 end
 
 -- Passive sampling during normal Sniper mode (at most once per 15s per item)
