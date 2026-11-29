@@ -1720,19 +1720,13 @@ do
   end
 
   f._getAhSessionSec = function()
-    local acc = state.ahTotalActiveSec or 0
-    if state.ahOpen and state.ahSessionStartUi then
-      acc = acc + math.max(0, (GetTime and GetTime() or 0) - state.ahSessionStartUi)
-    end
-    return math.floor(acc)
+    return math.floor(state.huntActiveSec or 0)
   end
 
   f._finalizeAhSession = function()
-    if not state.ahSessionStartUi then return end
-    local nowUi = GetTime and GetTime() or 0
-    local visitSec = math.max(0, math.floor(nowUi - state.ahSessionStartUi))
-    state.ahTotalActiveSec = (state.ahTotalActiveSec or 0) + visitSec
-    state.ahSessionStartUi = nil
+    if not state.ahSessionStartSys then return end
+    local visitSec = math.max(0, math.floor((state.huntActiveSec or 0) - (state.ahSessionStartHuntSec or 0)))
+    state.ahSessionStartSys = nil
 
     local sb = state.sessionBuys or {}
     local deals = ((sb.history and #sb.history or 0) - (state.ahSessionStartBuys or 0))
@@ -1759,7 +1753,7 @@ do
       if deals > 0 and DEFAULT_CHAT_FRAME then
         local gphTxt = (gph > 0) and (" (" .. FormatCoinsPlain(gph) .. "/ч)") or ""
         DEFAULT_CHAT_FRAME:AddMessage(string.format(
-          "|cfff59e0b[Goblin Broker]|r Сессия АХ %s: %d сд. · потрачено %s · профит %s%s",
+          "|cfff59e0b[Goblin Broker]|r Охота %s: %d сд. · потрачено %s · профит %s%s",
           f._formatDur(visitSec), deals, FormatCoinsPlain(spent), FormatCoinsPlain(saved), gphTxt
         ))
       end
@@ -1775,14 +1769,16 @@ do
     local saved = (sb and sb.totalMktSaved) or 0
     local sec = f._getAhSessionSec()
     local durTxt = f._formatDur(sec)
+    local huntingNow = state.ahOpen and ForeverSniperDB and ForeverSniperDB.autoScan and (state.scanMode ~= "scanner")
+    local tmCol = huntingNow and "|cff10b981" or "|cff64748b"
     if buys > 0 then
       local dtH = math.max(1 / 60, sec / 3600)
       local rateTxt = (saved > 0)
         and (FormatCoins(math.floor(saved / dtH)) .. "/ч")
         or string.format("%.0f шт/ч", qty / dtH)
-      sLeft:SetText(string.format("|cff38bdf8%s|r · |cffffffff%d|r сд. · %s |cff10b981(%s)|r", durTxt, buys, FormatCoins(spent), rateTxt))
+      sLeft:SetText(string.format("%s%s|r · |cffffffff%d|r сд. · %s |cff10b981(%s)|r", tmCol, durTxt, buys, FormatCoins(spent), rateTxt))
     else
-      sLeft:SetText(string.format("|cff38bdf8АХ %s|r |cff64748b· ожидание сделок|r", durTxt))
+      sLeft:SetText(string.format("%sОхота %s|r |cff64748b· %s|r", tmCol, durTxt, huntingNow and "идёт поиск" or "пауза"))
     end
     local bid = ForeverSniperDB and ForeverSniperDB.activeBaitID
     local bPrice = bid and ForeverSniperDB.baits and ForeverSniperDB.baits[bid]
@@ -1995,8 +1991,8 @@ sumBox:SetBackdropColor(0.072, 0.082, 0.114, 1)
 sumBox:SetBackdropBorderColor(1, 1, 1, 0.06)
 
 local sumScroll = CreateFrame("ScrollFrame", "ForeverSniperSumScroll", sumBox, "UIPanelScrollFrameTemplate")
-sumScroll:SetPoint("TOPLEFT", 4, -4)
-sumScroll:SetPoint("BOTTOMRIGHT", -14, 4)
+sumScroll:SetPoint("TOPLEFT", 6, -6)
+sumScroll:SetPoint("BOTTOMRIGHT", -14, 6)
 
 local sumScrollBar = _G["ForeverSniperSumScrollScrollBar"]
 if sumScrollBar then
@@ -2034,15 +2030,17 @@ logColHdr:SetBackdropColor(0.067, 0.094, 0.153, 1)
 logColHdr:SetBackdropBorderColor(0.16, 0.22, 0.34, 1)
 
 local chTime = logColHdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-chTime:SetPoint("LEFT", 8, 0); chTime:SetWidth(56); chTime:SetJustifyH("LEFT"); chTime:SetText("|cff94a3b8Время|r")
+chTime:SetPoint("LEFT", 10, 0); chTime:SetWidth(56); chTime:SetJustifyH("LEFT"); chTime:SetText("|cff94a3b8Время|r")
 local chItem = logColHdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-chItem:SetPoint("LEFT", chTime, "RIGHT", 6, 0); chItem:SetWidth(330); chItem:SetJustifyH("LEFT"); chItem:SetText("|cff94a3b8Предмет|r")
+chItem:SetPoint("LEFT", 72, 0); chItem:SetWidth(230); chItem:SetJustifyH("LEFT"); chItem:SetText("|cff94a3b8Предмет|r")
 local chQty = logColHdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-chQty:SetPoint("LEFT", chItem, "RIGHT", 6, 0); chQty:SetWidth(54); chQty:SetJustifyH("RIGHT"); chQty:SetText("|cff94a3b8Шт|r")
+chQty:SetPoint("LEFT", 308, 0); chQty:SetWidth(52); chQty:SetJustifyH("RIGHT"); chQty:SetText("|cff94a3b8Шт|r")
 local chUnit = logColHdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-chUnit:SetPoint("LEFT", chQty, "RIGHT", 6, 0); chUnit:SetWidth(98); chUnit:SetJustifyH("RIGHT"); chUnit:SetText("|cff94a3b8За шт|r")
+chUnit:SetPoint("LEFT", 366, 0); chUnit:SetWidth(96); chUnit:SetJustifyH("RIGHT"); chUnit:SetText("|cff94a3b8За шт|r")
 local chTotal = logColHdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-chTotal:SetPoint("RIGHT", -16, 0); chTotal:SetWidth(104); chTotal:SetJustifyH("RIGHT"); chTotal:SetText("|cff94a3b8Итого|r")
+chTotal:SetPoint("LEFT", 468, 0); chTotal:SetWidth(104); chTotal:SetJustifyH("RIGHT"); chTotal:SetText("|cff94a3b8Итого|r")
+logColHdr.chProfit = logColHdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+logColHdr.chProfit:SetPoint("LEFT", 578, 0); logColHdr.chProfit:SetWidth(104); logColHdr.chProfit:SetJustifyH("RIGHT"); logColHdr.chProfit:SetText("|cff10b981Профит|r")
 
 local logBox = CreateFrame("Frame", nil, logFrame, "BackdropTemplate")
 logBox:SetPoint("TOPLEFT", logColHdr, "BOTTOMLEFT", 0, -2)
@@ -2753,7 +2751,8 @@ RenderLogFrame = function()
     srow:Show()
     sy = sy + 24
   end
-  sumContent:SetHeight(math.max(96, sy))
+  sumContent:SetHeight(math.max(80, sy))
+  if sumScroll and sumScroll.SetVerticalScroll then sumScroll:SetVerticalScroll(0) end
   if #itemOrder == 0 then sumEmpty:Show() else sumEmpty:Hide() end
   if sumScrollBar then
     if #itemOrder <= 4 then sumScrollBar:Hide() else sumScrollBar:Show() end
@@ -2830,20 +2829,23 @@ RenderLogFrame = function()
       row.t:SetPoint("LEFT", 6, 0); row.t:SetWidth(56); row.t:SetJustifyH("LEFT")
 
       row.ico = row:CreateTexture(nil, "ARTWORK")
-      row.ico:SetSize(16, 16); row.ico:SetPoint("LEFT", row.t, "RIGHT", 6, 0)
+      row.ico:SetSize(16, 16); row.ico:SetPoint("LEFT", 68, 0)
       row.ico:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
       row.nm = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-      row.nm:SetPoint("LEFT", row.ico, "RIGHT", 6, 0); row.nm:SetWidth(308); row.nm:SetJustifyH("LEFT"); row.nm:SetWordWrap(false)
+      row.nm:SetPoint("LEFT", 88, 0); row.nm:SetWidth(210); row.nm:SetJustifyH("LEFT"); row.nm:SetWordWrap(false)
 
       row.q = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-      row.q:SetPoint("LEFT", row.nm, "RIGHT", 6, 0); row.q:SetWidth(54); row.q:SetJustifyH("RIGHT"); row.q:SetWordWrap(false)
+      row.q:SetPoint("LEFT", 304, 0); row.q:SetWidth(52); row.q:SetJustifyH("RIGHT"); row.q:SetWordWrap(false)
 
       row.u = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-      row.u:SetPoint("LEFT", row.q, "RIGHT", 6, 0); row.u:SetWidth(98); row.u:SetJustifyH("RIGHT"); row.u:SetWordWrap(false)
+      row.u:SetPoint("LEFT", 362, 0); row.u:SetWidth(96); row.u:SetJustifyH("RIGHT"); row.u:SetWordWrap(false)
 
       row.tot = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-      row.tot:SetPoint("RIGHT", -6, 0); row.tot:SetWidth(104); row.tot:SetJustifyH("RIGHT"); row.tot:SetWordWrap(false)
+      row.tot:SetPoint("LEFT", 464, 0); row.tot:SetWidth(104); row.tot:SetJustifyH("RIGHT"); row.tot:SetWordWrap(false)
+
+      row.prof = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      row.prof:SetPoint("LEFT", 574, 0); row.prof:SetWidth(104); row.prof:SetJustifyH("RIGHT"); row.prof:SetWordWrap(false)
 
       logRows[idx] = row
     end
@@ -2852,6 +2854,23 @@ RenderLogFrame = function()
     local qty = math.max(1, tonumber(h.qty) or 1)
     local total = tonumber(h.totalCost) or 0
     local unitAvg = math.floor(total / qty)
+
+    -- Compute net deal profit vs live market floor (after 5% AH cut)
+    local mktFloor = 0
+    local mRec = ForeverSniperDB and ForeverSniperDB.market and h.itemID and ForeverSniperDB.market[h.itemID]
+    if mRec and ((tonumber(mRec.p2) or 0) > 0 or (tonumber(mRec.p1) or 0) > 0) then
+      mktFloor = tonumber(mRec.p2) or tonumber(mRec.p1) or 0
+    else
+      local tdb = EnsureTelemetryDB()
+      local it = h.itemID and tdb.items and tdb.items[h.itemID]
+      if it and (it.scanCnt or 0) > 0 then
+        mktFloor = math.floor((it.scanSum or 0) / it.scanCnt)
+      end
+    end
+    local dealProfit = nil
+    if mktFloor > 0 then
+      dealProfit = (math.floor(mktFloor * 0.95) * qty) - total
+    end
 
     row.dealRef = h
     row:ClearAllPoints()
@@ -2864,6 +2883,17 @@ RenderLogFrame = function()
     row.q:SetText("|cffffffffx" .. qty .. "|r")
     row.u:SetText(FormatCoins(unitAvg))
     row.tot:SetText(FormatCoins(total))
+    if row.prof then
+      if dealProfit ~= nil then
+        if dealProfit >= 0 then
+          row.prof:SetText("|cff10b981+" .. FormatCoins(dealProfit) .. "|r")
+        else
+          row.prof:SetText("|cfff43f5e-" .. FormatCoins(math.abs(dealProfit)) .. "|r")
+        end
+      else
+        row.prof:SetText("|cff64748b—|r")
+      end
+    end
     row:Show()
     y = y + rowH + 4
   end
@@ -5301,7 +5331,11 @@ end
 -- ============================================================================
 -- 1-Second Polling Loop
 -- ============================================================================
-f:SetScript("OnUpdate", function()
+f:SetScript("OnUpdate", function(_, elapsed)
+  -- Accumulate active hunting timer ONLY while Sniper Hunt is running at open AH
+  if state.ahOpen and ForeverSniperDB and ForeverSniperDB.autoScan and state.scanMode ~= "scanner" then
+    state.huntActiveSec = (state.huntActiveSec or 0) + math.min(tonumber(elapsed) or 0, 1.0)
+  end
   local deal = state.pendingDeal
   if deal then
     local stg = deal.stage
@@ -5767,8 +5801,8 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
     end
   elseif event == "AUCTION_HOUSE_SHOW" then
     state.ahOpen = true
-    state.ahSessionStartUi = GetTime and GetTime() or 0
     state.ahSessionStartSys = time and time() or 0
+    state.ahSessionStartHuntSec = state.huntActiveSec or 0
     local sb0 = state.sessionBuys or {}
     state.ahSessionStartBuys = (sb0.history and #sb0.history) or 0
     state.ahSessionStartQty = sb0.totalQty or 0
