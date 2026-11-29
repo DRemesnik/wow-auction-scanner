@@ -33,6 +33,7 @@ local REAGENT_FALLBACK = {
   [11178] = 32000,  -- Large Radiant Shard
   [14343] = 15000,  -- Small Brilliant Shard
   [14344] = 45000,  -- Large Brilliant Shard
+  [20725] = 35000,  -- Nexus Crystal (Epic DE)
 }
 
 local function GetReagentPrice(itemID)
@@ -90,6 +91,10 @@ local function ComputeExpectedDE(itemID, itemLink)
     elseif ilvl <= 50 then gross = GetReagentPrice(11178)
     elseif ilvl <= 55 then gross = GetReagentPrice(14343)
     else gross = GetReagentPrice(14344) end
+  elseif quality == 4 then -- Epic (Classic/Forever: Nexus Crystal or Large Brilliant Shard)
+    if ilvl >= 56 then gross = GetReagentPrice(20725)
+    elseif ilvl >= 46 then gross = GetReagentPrice(14344)
+    else gross = GetReagentPrice(11178) end
   end
 
   return math.floor(gross * 0.95), sellPrice
@@ -452,11 +457,13 @@ local function NextBrowseStep()
   arbStatus:SetText(string.format("|cff38bdf8Шаг %d/%d|r", arbDoneSteps, arbTotalSteps))
   SetArbProgress(pct, string.format("|cff38bdf8Шаг %d/%d:|r |cfff8fafc%s|r |cff94a3b8(стр. 1/%d · проверено %d · найдено %d)|r",
     arbDoneSteps, arbTotalSteps, step.label, MAX_PAGES_PER_STEP, arbScannedLots, #arbResults), false)
+  local clsFilter = { classID = step.classID }
+  if step.subClassID ~= nil then clsFilter.subClassID = step.subClassID end
   local query = {
     searchString = "",
     sorts = { { sortOrder = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0, reverseSort = false } },
     filters = step.filters or {},
-    itemClassFilters = { { classID = step.classID } },
+    itemClassFilters = { clsFilter },
     minLevel = step.minLevel,
     maxLevel = step.maxLevel,
   }
@@ -541,18 +548,19 @@ arbScanBtn:SetScript("OnClick", function()
   RenderArbRows()
   local fUncommon = (Enum and Enum.AuctionHouseFilter and Enum.AuctionHouseFilter.UncommonQuality) or 5
   local fRare = (Enum and Enum.AuctionHouseFilter and Enum.AuctionHouseFilter.RareQuality) or 6
+  local fEpic = (Enum and Enum.AuctionHouseFilter and Enum.AuctionHouseFilter.EpicQuality) or 7
+  local qGreenPlus = { fUncommon, fRare, fEpic }
   arbQueue = {
-    { label = "Броня 45–60 (зелёнка · Топ DE)",  classID = 4, filters = { fUncommon }, minLevel = 45, maxLevel = 60 },
-    { label = "Оружие 45–60 (зелёнка · Топ DE)", classID = 2, filters = { fUncommon }, minLevel = 45, maxLevel = 60 },
-    { label = "Броня 45–60 (синька · Осколки)",  classID = 4, filters = { fRare },     minLevel = 45, maxLevel = 60 },
-    { label = "Оружие 45–60 (синька · Осколки)", classID = 2, filters = { fRare },     minLevel = 45, maxLevel = 60 },
-    { label = "Вся Броня (дешевле вендора)",     classID = 4, filters = { fUncommon } },
-    { label = "Всё Оружие (дешевле вендора)",    classID = 2, filters = { fUncommon } },
+    { label = "Броня 45–60 (зелёная++)",      classID = 4,                  filters = qGreenPlus, minLevel = 45, maxLevel = 60 },
+    { label = "Оружие 45–60 (зелёная++)",     classID = 2,                  filters = qGreenPlus, minLevel = 45, maxLevel = 60 },
+    { label = "Бижутерия 10–60 (зелёная++)",  classID = 4, subClassID = 0,  filters = qGreenPlus, minLevel = 10, maxLevel = 60 },
+    { label = "Броня 10–44 (зелёная++)",      classID = 4,                  filters = qGreenPlus, minLevel = 10, maxLevel = 44 },
+    { label = "Оружие 10–44 (зелёная++)",     classID = 2,                  filters = qGreenPlus, minLevel = 10, maxLevel = 44 },
   }
   arbTotalSteps = #arbQueue
   arbScanning = true
   arbScanBtn:SetLabel("СТОП СКАН")
-  SetArbProgress(2, "|cff38bdf8Запуск скана аукциона (6 категорий × до 3 стр.)...|r", false)
+  SetArbProgress(2, "|cff38bdf8Запуск скана: Броня, Оружие и Бижутерия 10–60 (зелёная++)...|r", false)
   NextBrowseStep()
 end)
 
