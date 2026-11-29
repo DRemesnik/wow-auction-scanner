@@ -831,16 +831,18 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
       filterBtns.all:SetLabel("Вся база (" .. collected .. ")")
     end
 
-    -- 3-Stage Statistical Model Progress & Time-to-Completion (ETA)
+    -- 3-Stage Statistical Model Progress & Lap-Accurate Time-to-Completion (ETA)
     -- Stage 1 (0..33%):  ОБЯЗАТЕЛЬНЫЙ СКАН — fresh price/wall pass over every item in pool
     -- Stage 2 (33..80%): СТАТ. МОДЕЛЬ — 5+ scans & >=5m span so vDrain/CLS/deviations converge (conf >= 70%)
     -- Stage 3 (80..100%): ПОЛИРОВКА ДЕТАЛЕЙ — model confirmed, longer run deepens dip/hour accuracy
-    local secPerQuery = math.max(0.45, ((state.avgRttMs or 220) / 1000) + 0.35)
-    local freshCnt, readyCnt, remBaseCnt, remModelScans, maxRemSpan = 0, 0, 0, 0, 0
+    local secPerQuery = math.max(0.58, ((state.avgRttMs or 160) / 1000) + 0.50)
+    local freshCnt, readyCnt, remBaseCnt, remModelScans, maxRemScans, maxRemSpan = 0, 0, 0, 0, 0, 0
+    local newestUnreadyTs = 0
     local confSum = 0
     for _, pid in ipairs(pool) do
       local pr = db[pid]
-      local age = (pr and pr.updatedAt and nowSys > 0) and math.max(0, nowSys - pr.updatedAt) or 999999
+      local uTs = (pr and pr.updatedAt) or 0
+      local age = (uTs > 0 and nowSys > 0) and math.max(0, nowSys - uTs) or 999999
       local isFresh = (age < FRESH_OK_SEC)
       local scans = (pr and pr.scans) or 0
       local conf = pr and ComputeConfidence(pr, nowSys) or 0
@@ -853,15 +855,35 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
       if isFresh and conf >= 70 and scans >= 5 then
         readyCnt = readyCnt + 1
       else
-        remModelScans = remModelScans + math.max(1, 5 - scans)
+        local needScans = math.max(1, 5 - scans)
+        remModelScans = remModelScans + needScans
+        if needScans > maxRemScans then maxRemScans = needScans end
+        if uTs > newestUnreadyTs then newestUnreadyTs = uTs end
         local spanSec = (pr and pr.firstSeenAt and pr.firstSeenAt > 0 and nowSys > pr.firstSeenAt) and (nowSys - pr.firstSeenAt) or 0
         local remSpan = math.max(0, 300 - spanSec)
         if remSpan > maxRemSpan then maxRemSpan = remSpan end
       end
     end
 
+    -- Account for round-robin staleness queue: ready items older than the newest unready item will be scanned first
+    local olderReadyAhead = 0
+    if readyCnt < poolN and newestUnreadyTs > 0 then
+      for _, pid in ipairs(pool) do
+        local pr = db[pid]
+        local uTs = (pr and pr.updatedAt) or 0
+        local age = (uTs > 0 and nowSys > 0) and math.max(0, nowSys - uTs) or 999999
+        local scans = (pr and pr.scans) or 0
+        local conf = pr and ComputeConfidence(pr, nowSys) or 0
+        if age < FRESH_OK_SEC and conf >= 70 and scans >= 5 and uTs < newestUnreadyTs then
+          olderReadyAhead = olderReadyAhead + 1
+        end
+      end
+    end
+
     local etaStage1 = remBaseCnt * secPerQuery
-    local etaStage2 = (readyCnt >= poolN) and 0 or math.max(remModelScans * secPerQuery, maxRemSpan)
+    local remUnready = math.max(0, poolN - readyCnt)
+    local stage2Queries = math.max(remModelScans, olderReadyAhead + remUnready + math.max(0, maxRemScans - 1) * poolN)
+    local etaStage2 = (readyCnt >= poolN) and 0 or math.max(stage2Queries * secPerQuery, maxRemSpan)
     local fullStage1Est = poolN * secPerQuery
     local fullStage2Est = math.max(poolN * 5 * secPerQuery, 300)
 
