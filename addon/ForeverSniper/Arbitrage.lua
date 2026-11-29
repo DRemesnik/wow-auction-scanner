@@ -362,14 +362,35 @@ local function RenderSectionList(sec, rowsPool, list, isVendor)
     row.prof:SetText((isVendor and "|cff10b981+" or "|cff38bdf8+") .. fmt(rec.profit) .. "|r")
 
     local capturedKey = rec.itemKey
+    local capturedName = rec.name or ("#" .. tostring(rec.itemID))
     row.goBtn:SetScript("OnClick", function()
-      if state.ahOpen and capturedKey and C_AuctionHouse and C_AuctionHouse.SendSearchQuery then
-        if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
-          arbStatus:SetText("|cfff59e0bАХ занят — нажмите ещё раз|r")
-          return
-        end
-        C_AuctionHouse.SendSearchQuery(capturedKey, { { sortOrder = 0, reverseSort = false } }, false)
+      if not state.ahOpen or not capturedKey then
+        arbStatus:SetText("|cfff43f5eОткройте окно аукциона!|r")
+        return
       end
+      if arbScanning then
+        arbScanning = false
+        arbQueue = {}
+        arbScanBtn:SetLabel("СКАНИРОВАТЬ ВЕНДОР / РАСПЫЛ")
+      end
+      if C_AuctionHouse and C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
+        arbStatus:SetText("|cfff59e0bАХ занят — нажмите ещё раз|r")
+        return
+      end
+      local opened = false
+      if AuctionHouseFrame and AuctionHouseFrame.SelectBrowseResult then
+        opened = pcall(AuctionHouseFrame.SelectBrowseResult, AuctionHouseFrame, { itemKey = capturedKey })
+      end
+      if not opened and AuctionHouseFrame and AuctionHouseFrame.ItemBuyFrame and AuctionHouseFrame.SetDisplayMode and AuctionHouseFrameDisplayMode then
+        pcall(AuctionHouseFrame.SetDisplayMode, AuctionHouseFrame, AuctionHouseFrameDisplayMode.ItemBuy)
+        if AuctionHouseFrame.ItemBuyFrame.SetItemKey then
+          opened = pcall(AuctionHouseFrame.ItemBuyFrame.SetItemKey, AuctionHouseFrame.ItemBuyFrame, capturedKey)
+        end
+      end
+      if not opened and C_AuctionHouse and C_AuctionHouse.SendSearchQuery then
+        pcall(C_AuctionHouse.SendSearchQuery, capturedKey, { { sortOrder = 0, reverseSort = false } }, false)
+      end
+      arbStatus:SetText("|cff10b981Открыто в АХ:|r |cfff8fafc" .. capturedName .. "|r")
     end)
     row:Show()
   end
