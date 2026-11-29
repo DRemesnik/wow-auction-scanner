@@ -10,4 +10,3 @@ Calibrator.lua
 Bait.lua
 Keybinds.lua
 MarketScanner.lua
-Arbitrage.lua

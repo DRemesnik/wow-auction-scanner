@@ -476,13 +476,6 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
 
   local clearBtn = NS.CreateFlatButton(nil, filterBar, 46, 18, "Сброс")
   clearBtn:SetPoint("RIGHT", 0, 0)
-
-  local arbOpenBtn = NS.CreateFlatButton(nil, filterBar, 94, 18, "Вендор/Распыл")
-  arbOpenBtn:SetPoint("RIGHT", clearBtn, "LEFT", -4, 0)
-  arbOpenBtn:SetColors({ 0.04, 0.17, 0.13, 1 }, { 0.06, 0.25, 0.18, 1 }, { 0.06, 0.76, 0.52, 0.80 }, { 0.88, 1, 0.94 })
-  arbOpenBtn:SetScript("OnClick", function()
-    if NS.ToggleArbitrageFrame then NS.ToggleArbitrageFrame() end
-  end)
   clearBtn:SetColors({ 0.20, 0.08, 0.11, 1 }, { 0.42, 0.12, 0.16, 1 }, { 0.55, 0.18, 0.24, 0.8 }, { 0.95, 0.72, 0.75 })
   clearBtn:SetScript("OnClick", function(self)
     local now = GetTime and GetTime() or 0
