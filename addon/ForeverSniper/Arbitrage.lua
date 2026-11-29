@@ -203,9 +203,58 @@ local arbScanBtn = NS.CreateFlatButton(nil, filterWrap, 196, 26, "СКАНИРО
 arbScanBtn:SetPoint("RIGHT", 0, 0)
 arbScanBtn:SetColors({ 0.04, 0.15, 0.22, 1 }, { 0.06, 0.22, 0.32, 1 }, { 0.06, 0.74, 0.92, 0.88 }, { 0.88, 0.97, 1 })
 
--- Table Header
+-- Table Header (shifted slightly down to make room for sleek progress bar)
+local progWrap = CreateFrame("Frame", nil, arbFrame, "BackdropTemplate")
+progWrap:SetPoint("TOPLEFT", 18, -90)
+progWrap:SetPoint("TOPRIGHT", -18, -90)
+progWrap:SetHeight(24)
+progWrap:SetBackdrop(NS.FLAT_BACKDROP)
+progWrap:SetBackdropColor(0.06, 0.075, 0.11, 1)
+progWrap:SetBackdropBorderColor(1, 1, 1, 0.06)
+
+local progTrack = progWrap:CreateTexture(nil, "ARTWORK")
+progTrack:SetPoint("BOTTOMLEFT", 6, 4)
+progTrack:SetPoint("BOTTOMRIGHT", -6, 4)
+progTrack:SetHeight(4)
+progTrack:SetColorTexture(0.11, 0.15, 0.22, 1)
+
+local progFill = progWrap:CreateTexture(nil, "OVERLAY")
+progFill:SetPoint("BOTTOMLEFT", 6, 4)
+progFill:SetHeight(4)
+progFill:SetWidth(1)
+progFill:SetColorTexture(0.06, 0.74, 0.92, 0.95)
+progFill:Hide()
+
+local progLabel = progWrap:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+progLabel:SetPoint("TOPLEFT", 8, -3)
+progLabel:SetJustifyH("LEFT")
+progLabel:SetText("|cff64748bНажмите «СКАНИРОВАТЬ ВЕНДОР / РАСПЫЛ» для поиска выгодных лотов|r")
+
+local progPct = progWrap:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+progPct:SetPoint("TOPRIGHT", -8, -3)
+progPct:SetJustifyH("RIGHT")
+progPct:SetText("|cff64748b0%|r")
+
+local function SetArbProgress(pct, leftText, isDone)
+  local p = math.max(0, math.min(100, math.floor((tonumber(pct) or 0) + 0.5)))
+  local fullW = math.max(10, (progWrap:GetWidth() or 724) - 12)
+  if p > 0 then
+    progFill:Show()
+    progFill:SetWidth(math.max(2, fullW * (p / 100)))
+    if isDone then
+      progFill:SetColorTexture(0.06, 0.76, 0.52, 0.95)
+    else
+      progFill:SetColorTexture(0.06, 0.74, 0.92, 0.95)
+    end
+  else
+    progFill:Hide()
+  end
+  if leftText then progLabel:SetText(leftText) end
+  progPct:SetText((isDone and "|cff10b981" or "|cff38bdf8") .. p .. "%|r")
+end
+
 local tblBox = CreateFrame("Frame", nil, arbFrame, "BackdropTemplate")
-tblBox:SetPoint("TOPLEFT", 18, -94)
+tblBox:SetPoint("TOPLEFT", 18, -120)
 tblBox:SetPoint("BOTTOMRIGHT", -18, 16)
 tblBox:SetBackdrop(NS.FLAT_BACKDROP)
 if NS.ApplyRoundedSurface then NS.ApplyRoundedSurface(tblBox, "panel") end
@@ -359,19 +408,29 @@ local function ProcessBrowseResults()
 end
 
 local arbNextScheduled = false
+local arbTotalSteps = 0
+local arbDoneSteps = 0
+local arbCurStep = nil
+local arbCurPage = 0
+local arbScannedLots = 0
+local MAX_PAGES_PER_STEP = 3
 
-local function StopArbScan(statusMsg)
+local function StopArbScan(statusMsg, isDone)
   arbScanning = false
   arbNextScheduled = false
   arbQueue = {}
+  arbCurStep = nil
   arbScanBtn:SetLabel("СКАНИРОВАТЬ ВЕНДОР / РАСПЫЛ")
   if statusMsg then arbStatus:SetText(statusMsg) end
+  if isDone then
+    SetArbProgress(100, string.format("|cff10b981Скан завершён · Проверено %d лотов · Найдено: %d|r", arbScannedLots, #arbResults), true)
+  end
 end
 
 local function NextBrowseStep()
   arbNextScheduled = false
   if not arbScanning or not state.ahOpen or not C_AuctionHouse then
-    StopArbScan("|cff64748bОстановлено|r")
+    StopArbScan("|cff64748bОстановлено|r", false)
     return
   end
   if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
@@ -383,17 +442,51 @@ local function NextBrowseStep()
   end
   local step = table.remove(arbQueue, 1)
   if not step then
-    StopArbScan(string.format("|cff10b981Готово: %d находок|r", #arbResults))
+    StopArbScan(string.format("|cff10b981Готово: %d находок|r", #arbResults), true)
     return
   end
-  arbStatus:SetText("|cff38bdf8Скан: " .. step.label .. "...|r")
+  arbCurStep = step
+  arbCurPage = 1
+  arbDoneSteps = arbDoneSteps + 1
+  local pct = (arbTotalSteps > 0) and (((arbDoneSteps - 1) / arbTotalSteps) * 100) or 0
+  arbStatus:SetText(string.format("|cff38bdf8Шаг %d/%d|r", arbDoneSteps, arbTotalSteps))
+  SetArbProgress(pct, string.format("|cff38bdf8Шаг %d/%d:|r |cfff8fafc%s|r |cff94a3b8(стр. 1/%d · проверено %d · найдено %d)|r",
+    arbDoneSteps, arbTotalSteps, step.label, MAX_PAGES_PER_STEP, arbScannedLots, #arbResults), false)
   local query = {
     searchString = "",
     sorts = { { sortOrder = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0, reverseSort = false } },
     filters = step.filters or {},
     itemClassFilters = { { classID = step.classID } },
+    minLevel = step.minLevel,
+    maxLevel = step.maxLevel,
   }
   pcall(C_AuctionHouse.SendBrowseQuery, query)
+end
+
+local function RequestNextPageOrStep()
+  arbNextScheduled = false
+  if not arbScanning or not state.ahOpen or not C_AuctionHouse then
+    StopArbScan("|cff64748bОстановлено|r", false)
+    return
+  end
+  local hasMore = C_AuctionHouse.HasFullBrowseResults and (not C_AuctionHouse.HasFullBrowseResults())
+  if hasMore and arbCurStep and arbCurPage < MAX_PAGES_PER_STEP and C_AuctionHouse.RequestMoreBrowseResults then
+    if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
+      if C_Timer and C_Timer.After and not arbNextScheduled then
+        arbNextScheduled = true
+        C_Timer.After(0.6, RequestNextPageOrStep)
+      end
+      return
+    end
+    arbCurPage = arbCurPage + 1
+    local stepBase = (arbTotalSteps > 0) and ((arbDoneSteps - 1) / arbTotalSteps) or 0
+    local pageFrac = (arbCurPage - 1) / (MAX_PAGES_PER_STEP * math.max(1, arbTotalSteps))
+    SetArbProgress((stepBase + pageFrac) * 100, string.format("|cff38bdf8Шаг %d/%d:|r |cfff8fafc%s|r |cff94a3b8(стр. %d/%d · проверено %d · найдено %d)|r",
+      arbDoneSteps, arbTotalSteps, arbCurStep.label, arbCurPage, MAX_PAGES_PER_STEP, arbScannedLots, #arbResults), false)
+    pcall(C_AuctionHouse.RequestMoreBrowseResults)
+  else
+    NextBrowseStep()
+  end
 end
 
 local arbEvt = CreateFrame("Frame")
@@ -403,25 +496,33 @@ arbEvt:RegisterEvent("AUCTION_HOUSE_CLOSED")
 arbEvt:RegisterEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
 arbEvt:SetScript("OnEvent", function(_, event)
   if event == "AUCTION_HOUSE_CLOSED" then
-    if arbScanning then StopArbScan("|cff64748bАукцион закрыт|r") end
+    if arbScanning then StopArbScan("|cff64748bАукцион закрыт|r", false) end
     return
   end
   if not arbScanning then return end
   if event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
     if C_Timer and C_Timer.After and not arbNextScheduled then
       arbNextScheduled = true
-      C_Timer.After(1.2, NextBrowseStep)
+      C_Timer.After(1.2, RequestNextPageOrStep)
     end
     return
   end
+  local prevCnt = C_AuctionHouse and C_AuctionHouse.GetBrowseResults and #(C_AuctionHouse.GetBrowseResults() or {}) or 0
+  if prevCnt > 0 then arbScannedLots = arbScannedLots + prevCnt end
   ProcessBrowseResults()
+  if arbCurStep then
+    local stepBase = (arbTotalSteps > 0) and ((arbDoneSteps - 1) / arbTotalSteps) or 0
+    local pageFrac = arbCurPage / (MAX_PAGES_PER_STEP * math.max(1, arbTotalSteps))
+    SetArbProgress((stepBase + pageFrac) * 100, string.format("|cff38bdf8Шаг %d/%d:|r |cfff8fafc%s|r |cff94a3b8(стр. %d/%d · проверено %d · найдено %d)|r",
+      arbDoneSteps, arbTotalSteps, arbCurStep.label, arbCurPage, MAX_PAGES_PER_STEP, arbScannedLots, #arbResults), false)
+  end
   if C_Timer and C_Timer.After then
     if not arbNextScheduled then
       arbNextScheduled = true
-      C_Timer.After(0.95, NextBrowseStep)
+      C_Timer.After(0.95, RequestNextPageOrStep)
     end
   else
-    NextBrowseStep()
+    RequestNextPageOrStep()
   end
 end)
 
@@ -431,21 +532,27 @@ arbScanBtn:SetScript("OnClick", function()
     return
   end
   if arbScanning then
-    StopArbScan("|cfff59e0bОстановлено|r")
+    StopArbScan("|cfff59e0bОстановлено|r", false)
     return
   end
   arbResults = {}
+  arbScannedLots = 0
+  arbDoneSteps = 0
   RenderArbRows()
   local fUncommon = (Enum and Enum.AuctionHouseFilter and Enum.AuctionHouseFilter.UncommonQuality) or 5
   local fRare = (Enum and Enum.AuctionHouseFilter and Enum.AuctionHouseFilter.RareQuality) or 6
   arbQueue = {
-    { label = "Броня (зелёнка)",  classID = 4, filters = { fUncommon } },
-    { label = "Оружие (зелёнка)", classID = 2, filters = { fUncommon } },
-    { label = "Броня (синька)",   classID = 4, filters = { fRare } },
-    { label = "Оружие (синька)",  classID = 2, filters = { fRare } },
+    { label = "Броня 45–60 (зелёнка · Топ DE)",  classID = 4, filters = { fUncommon }, minLevel = 45, maxLevel = 60 },
+    { label = "Оружие 45–60 (зелёнка · Топ DE)", classID = 2, filters = { fUncommon }, minLevel = 45, maxLevel = 60 },
+    { label = "Броня 45–60 (синька · Осколки)",  classID = 4, filters = { fRare },     minLevel = 45, maxLevel = 60 },
+    { label = "Оружие 45–60 (синька · Осколки)", classID = 2, filters = { fRare },     minLevel = 45, maxLevel = 60 },
+    { label = "Вся Броня (дешевле вендора)",     classID = 4, filters = { fUncommon } },
+    { label = "Всё Оружие (дешевле вендора)",    classID = 2, filters = { fUncommon } },
   }
+  arbTotalSteps = #arbQueue
   arbScanning = true
   arbScanBtn:SetLabel("СТОП СКАН")
+  SetArbProgress(2, "|cff38bdf8Запуск скана аукциона (6 категорий × до 3 стр.)...|r", false)
   NextBrowseStep()
 end)
 
