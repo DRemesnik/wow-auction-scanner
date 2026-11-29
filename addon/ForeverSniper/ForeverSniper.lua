@@ -4750,6 +4750,37 @@ local PRO_STARTER_PRESETS = {
     },
     qtyLimits = {},
   },
+  ["[Goblin] Портняжное дело"] = {
+    watchlist = {
+      -- Все ткани и рулоны
+      [2589] = 100, [2996] = 100, [2592] = 100, [2997] = 100, [4306] = 100, [4305] = 100,
+      [4338] = 100, [4339] = 100, [14047] = 100, [14048] = 100, [14256] = 100, [14342] = 100,
+      -- Паутина, жемчуг, лоза, сферы, ядра, стихии и кожа для крафта
+      [3182] = 100, [4337] = 100, [10285] = 100, [14227] = 100,
+      [5498] = 100, [5500] = 100, [7971] = 100, [13926] = 100,
+      [19726] = 100, [12811] = 100, [17010] = 100, [17011] = 100,
+      [7075] = 100, [7077] = 100, [7079] = 100, [7081] = 100,
+      [12803] = 100, [7080] = 100, [7082] = 100, [7078] = 100, [12808] = 100,
+      [12809] = 100, [12810] = 100, [8170] = 100,
+      -- Классические и профильные сумки
+      [4238] = 100, [4240] = 100, [4241] = 100, [4245] = 100, [10050] = 100, [10051] = 100,
+      [14046] = 100, [14155] = 100, [14156] = 100,
+      [21340] = 100, [21341] = 100, [21342] = 100, [22246] = 100, [22248] = 100, [22249] = 100,
+      [22250] = 100, [22251] = 100, [22252] = 100,
+      -- Сумки с реагентами WoW: Forever
+      [253664] = 100, [253667] = 100, [253973] = 100, [254035] = 100, [254079] = 100,
+      [254133] = 100, [254139] = 100,
+      -- Топовая крафтовая экипировка (Bloodvine, Felcloth, Mooncloth, Raid)
+      [19682] = 100, [19683] = 100, [19684] = 100,
+      [18407] = 100, [14106] = 100, [14107] = 100, [14108] = 100, [14111] = 100, [14112] = 100,
+      [14136] = 100, [14137] = 100, [14138] = 100, [14139] = 100, [14140] = 100,
+      [14141] = 100, [14142] = 100, [14143] = 100, [14144] = 100, [18486] = 100,
+      [19165] = 100, [19156] = 100, [16980] = 100,
+      [20537] = 100, [20538] = 100, [20539] = 100,
+      [22652] = 100, [22654] = 100, [22655] = 100, [22656] = 100,
+    },
+    qtyLimits = {},
+  },
   ["[PRO] Топ Рейд-Травы"] = {
     watchlist = { [13468] = 90000, [13466] = 1900, [13463] = 1650, [13464] = 1150, [13465] = 1000, [8845] = 4000 },
     qtyLimits = { [13468] = 5, [13466] = 100, [13463] = 100, [13464] = 100, [13465] = 100, [8845] = 60 },
@@ -5588,14 +5619,16 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
   if event == "PLAYER_LOGIN" then
     EnsureBackgroundSoundCVar()
     if f._loadCalSnapshot then f._loadCalSnapshot() end
-    -- Auto-seed [Goblin] Алхимия preset for market scanning
+    -- Auto-seed [Goblin] profession presets for market scanning
     if ForeverSniperDB then
       ForeverSniperDB.presets = ForeverSniperDB.presets or {}
-      if not ForeverSniperDB.presets["[Goblin] Алхимия"] and PRO_STARTER_PRESETS["[Goblin] Алхимия"] then
-        ForeverSniperDB.presets["[Goblin] Алхимия"] = {
-          watchlist = CopyTableShallow(PRO_STARTER_PRESETS["[Goblin] Алхимия"].watchlist),
-          qtyLimits = CopyTableShallow(PRO_STARTER_PRESETS["[Goblin] Алхимия"].qtyLimits),
-        }
+      for _, pName in ipairs({ "[Goblin] Алхимия", "[Goblin] Портняжное дело" }) do
+        if not ForeverSniperDB.presets[pName] and PRO_STARTER_PRESETS[pName] then
+          ForeverSniperDB.presets[pName] = {
+            watchlist = CopyTableShallow(PRO_STARTER_PRESETS[pName].watchlist),
+            qtyLimits = CopyTableShallow(PRO_STARTER_PRESETS[pName].qtyLimits),
+          }
+        end
       end
     end
     -- Prune telemetry.days older than 90 days to keep SavedVariables lean
