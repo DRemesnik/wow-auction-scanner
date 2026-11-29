@@ -46,9 +46,12 @@ local function GetReagentPrice(itemID)
   return REAGENT_FALLBACK[itemID] or 0
 end
 
+local SafeGetItemInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+
 -- Returns net expected Disenchant value (after 5% AH fee) for Classic/Forever Uncommon/Rare Armor & Weapons
 local function ComputeExpectedDE(itemID, itemLink)
-  local _, _, quality, ilvl, _, _, _, _, equipLoc, _, sellPrice, classID = GetItemInfo(itemLink or itemID)
+  if not SafeGetItemInfo then return 0, 0 end
+  local _, _, quality, ilvl, _, _, _, _, equipLoc, _, sellPrice, classID = SafeGetItemInfo(itemLink or itemID)
   if not quality or not ilvl or not classID then return 0, tonumber(sellPrice) or 0 end
   sellPrice = tonumber(sellPrice) or 0
   if classID ~= 2 and classID ~= 4 then return 0, sellPrice end -- Only Weapons (2) & Armor (4)
@@ -402,8 +405,8 @@ local function ProcessBrowseResults()
         arbScannedMap[keyStr] = true
         arbScannedTotal = arbScannedTotal + 1
       end
-      if not seenFound[keyStr] then
-        local name, link, quality, _, _, _, _, _, _, icon = GetItemInfo(ik.itemID)
+      if not seenFound[keyStr] and SafeGetItemInfo then
+        local name, link, quality, _, _, _, _, _, _, icon = SafeGetItemInfo(ik.itemID)
         if not name then
           uncached = uncached + 1
           if C_Item and C_Item.RequestLoadItemDataByID then
