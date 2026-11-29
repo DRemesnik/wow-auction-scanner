@@ -1710,19 +1710,79 @@ do
   sRight:SetJustifyH("RIGHT")
   sRight:SetText("|cff64748bНаживка: —|r")
 
+  f._formatDur = function(sec)
+    local s = math.max(0, math.floor(tonumber(sec) or 0))
+    local h = math.floor(s / 3600)
+    local m = math.floor((s % 3600) / 60)
+    local r = s % 60
+    if h > 0 then return string.format("%d:%02d:%02d", h, m, r) end
+    return string.format("%02d:%02d", m, r)
+  end
+
+  f._getAhSessionSec = function()
+    local acc = state.ahTotalActiveSec or 0
+    if state.ahOpen and state.ahSessionStartUi then
+      acc = acc + math.max(0, (GetTime and GetTime() or 0) - state.ahSessionStartUi)
+    end
+    return math.floor(acc)
+  end
+
+  f._finalizeAhSession = function()
+    if not state.ahSessionStartUi then return end
+    local nowUi = GetTime and GetTime() or 0
+    local visitSec = math.max(0, math.floor(nowUi - state.ahSessionStartUi))
+    state.ahTotalActiveSec = (state.ahTotalActiveSec or 0) + visitSec
+    state.ahSessionStartUi = nil
+
+    local sb = state.sessionBuys or {}
+    local deals = ((sb.history and #sb.history or 0) - (state.ahSessionStartBuys or 0))
+    local qty = (sb.totalQty or 0) - (state.ahSessionStartQty or 0)
+    local spent = (sb.totalCopper or 0) - (state.ahSessionStartCopper or 0)
+    local saved = (sb.totalMktSaved or 0) - (state.ahSessionStartSaved or 0)
+
+    if visitSec >= 10 or deals > 0 then
+      local t = EnsureTelemetryDB()
+      if type(t.sessions) ~= "table" then t.sessions = {} end
+      local dtH = math.max(1 / 60, visitSec / 3600)
+      local gph = (saved > 0) and math.floor(saved / dtH) or 0
+      table.insert(t.sessions, {
+        startAt = state.ahSessionStartSys or (time and time() or 0),
+        endAt = time and time() or 0,
+        durSec = visitSec,
+        deals = math.max(0, deals),
+        qty = math.max(0, qty),
+        spent = math.max(0, spent),
+        saved = math.max(0, saved),
+        gph = gph,
+      })
+      while #t.sessions > 30 do table.remove(t.sessions, 1) end
+      if deals > 0 and DEFAULT_CHAT_FRAME then
+        local gphTxt = (gph > 0) and (" (" .. FormatCoinsPlain(gph) .. "/ч)") or ""
+        DEFAULT_CHAT_FRAME:AddMessage(string.format(
+          "|cfff59e0b[Goblin Broker]|r Сессия АХ %s: %d сд. · потрачено %s · профит %s%s",
+          f._formatDur(visitSec), deals, FormatCoinsPlain(spent), FormatCoinsPlain(saved), gphTxt
+        ))
+      end
+    end
+  end
+
   f._liveStrip = strip
   f._refreshLiveStrip = function()
     local sb = state.sessionBuys
     local buys = (sb and sb.history) and #sb.history or 0
     local qty = (sb and sb.totalQty) or 0
     local spent = (sb and sb.totalCopper) or 0
-    if not state.sessionStartedAt then state.sessionStartedAt = GetTime and GetTime() or 0 end
+    local saved = (sb and sb.totalMktSaved) or 0
+    local sec = f._getAhSessionSec()
+    local durTxt = f._formatDur(sec)
     if buys > 0 then
-      local dtH = math.max(0.05, ((GetTime and GetTime() or 0) - state.sessionStartedAt) / 3600)
-      local rateTxt = string.format("%.0f шт/ч", qty / dtH)
-      sLeft:SetText(string.format("|cff10b981Сессия:|r |cffffffff%d|r сд. · |cff10b981%d шт|r · %s |cff64748b(%s)|r", buys, qty, FormatCoins(spent), rateTxt))
+      local dtH = math.max(1 / 60, sec / 3600)
+      local rateTxt = (saved > 0)
+        and (FormatCoins(math.floor(saved / dtH)) .. "/ч")
+        or string.format("%.0f шт/ч", qty / dtH)
+      sLeft:SetText(string.format("|cff38bdf8%s|r · |cffffffff%d|r сд. · %s |cff10b981(%s)|r", durTxt, buys, FormatCoins(spent), rateTxt))
     else
-      sLeft:SetText("|cff64748bСессия: ожидание сделок|r")
+      sLeft:SetText(string.format("|cff38bdf8АХ %s|r |cff64748b· ожидание сделок|r", durTxt))
     end
     local bid = ForeverSniperDB and ForeverSniperDB.activeBaitID
     local bPrice = bid and ForeverSniperDB.baits and ForeverSniperDB.baits[bid]
@@ -2618,15 +2678,18 @@ RenderLogFrame = function()
   local totalMktSaved = sb.totalMktSaved or 0
   local overallAvg = (totalQty > 0) and math.floor(totalCopper / totalQty) or 0
 
+  local ahSec = f._getAhSessionSec and f._getAhSessionSec() or 0
+  local durTxt = f._formatDur and f._formatDur(ahSec) or "00:00"
   kpiQtyCard.val:SetFontObject("GameFontNormal")
-  kpiQtyCard.val:SetText(string.format("|cffffffff%d шт|r |cff64748b(%d)|r", totalQty, #hist))
+  kpiQtyCard.val:SetText(string.format("|cffffffff%d шт|r |cff64748b(%d) · %s|r", totalQty, #hist, durTxt))
   kpiSpentCard.val:SetText(totalCopper > 0 and FormatCoins(totalCopper) or "|cff64748b0|r" .. ICON_COPPER)
   if totalMktSaved > 0 then
-    kpiAvgCard.lbl:SetText("|cff10b981СЭКОНОМЛЕНО (СЕССИЯ)|r")
-    kpiAvgCard.val:SetText(FormatCoins(totalMktSaved))
+    local gph = math.floor(totalMktSaved / math.max(1 / 60, ahSec / 3600))
+    kpiAvgCard.lbl:SetText("|cff10b981ПРОФИТ СЕССИИ (ЗОЛОТО/Ч)|r")
+    kpiAvgCard.val:SetText(FormatCoins(totalMktSaved) .. " |cff38bdf8(" .. FormatCoins(gph) .. "/ч)|r")
   else
-    kpiAvgCard.lbl:SetText("|cff94a3b8СРЕДНЯЯ ЗА ШТУКУ|r")
-    kpiAvgCard.val:SetText(overallAvg > 0 and FormatCoins(overallAvg) or "|cff64748b—|r")
+    kpiAvgCard.lbl:SetText("|cff94a3b8ВРЕМЯ НА АХ / СРЕДНЯЯ|r")
+    kpiAvgCard.val:SetText(overallAvg > 0 and FormatCoins(overallAvg) or ("|cff38bdf8" .. durTxt .. "|r"))
   end
 
   -- Aggregate per-item summary
@@ -5233,7 +5296,14 @@ f:SetScript("OnUpdate", function()
   end
   state.lastConfirmRem = nil
   if not state.ahOpen then return end
+  -- 1-Hz AH session timer refresh (zero alloc when unchanged)
+  local nowTimer = GetTime()
+  if (nowTimer - (state._lastStripTick or 0)) >= 1.0 then
+    state._lastStripTick = nowTimer
+    if f._refreshLiveStrip then f._refreshLiveStrip() end
+  end
   if AuctionHouseFrame and not AuctionHouseFrame:IsShown() then
+    if f._finalizeAhSession then f._finalizeAhSession() end
     state.ahOpen = false
     ForeverSniperDB.autoScan = false
     state.queryInFlight = false
@@ -5616,6 +5686,13 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
     end
   elseif event == "AUCTION_HOUSE_SHOW" then
     state.ahOpen = true
+    state.ahSessionStartUi = GetTime and GetTime() or 0
+    state.ahSessionStartSys = time and time() or 0
+    local sb0 = state.sessionBuys or {}
+    state.ahSessionStartBuys = (sb0.history and #sb0.history) or 0
+    state.ahSessionStartQty = sb0.totalQty or 0
+    state.ahSessionStartCopper = sb0.totalCopper or 0
+    state.ahSessionStartSaved = sb0.totalMktSaved or 0
     state.throttled = false
     state.queryInFlight = false
     state.pendingBaitConfirmID = nil
@@ -5627,6 +5704,7 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
     RefreshOverrideBindings()
     if f._baitModal and f._baitModal:IsShown() and f._renderBaitList then f._renderBaitList() end
   elseif event == "AUCTION_HOUSE_CLOSED" then
+    if f._finalizeAhSession then f._finalizeAhSession() end
     state.ahOpen = false
     state.queryInFlight = false
     state.pendingBaitConfirmID = nil

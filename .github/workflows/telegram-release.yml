@@ -1,0 +1,68 @@
+name: Notify Telegram on Release
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  telegram-announce:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Send Release Notes to Telegram Channel
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_NAME: ${{ github.event.release.name }}
+          RELEASE_BODY: ${{ github.event.release.body }}
+          RELEASE_URL: ${{ github.event.release.html_url }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID secret not configured — skipping."
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, os, urllib.request
+
+          token = os.environ["TELEGRAM_BOT_TOKEN"]
+          chat_id = os.environ["TELEGRAM_CHAT_ID"]
+          tag = os.environ.get("RELEASE_TAG", "")
+          name = os.environ.get("RELEASE_NAME") or f"Goblin Broker: Forever {tag}"
+          body = (os.environ.get("RELEASE_BODY") or "").strip()
+          url = os.environ.get("RELEASE_URL", "")
+
+          # Telegram message limit is 4096 chars
+          if len(body) > 3200:
+              body = body[:3200].rstrip() + "\n..."
+
+          text = (
+              f"🔥 Вышел релиз {name}\n\n"
+              f"{body}\n\n"
+              f"📦 Скачать: {url}\n"
+              f"📊 Live-дэшборд: https://dremesnik.github.io/wow-auction-scanner/"
+          )
+
+          payload = json.dumps({
+              "chat_id": chat_id,
+              "text": text,
+              "disable_web_page_preview": False,
+          }).encode("utf-8")
+
+          req = urllib.request.Request(
+              f"https://api.telegram.org/bot{token}/sendMessage",
+              data=payload,
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          import urllib.error
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  print("Telegram API:", resp.status)
+          except urllib.error.HTTPError as exc:
+              print(f"Telegram API error: HTTP {exc.code}")
+              raise SystemExit(1)
+          except urllib.error.URLError as exc:
+              print(f"Telegram network error: {exc.reason}")
+              raise SystemExit(1)
+          PY

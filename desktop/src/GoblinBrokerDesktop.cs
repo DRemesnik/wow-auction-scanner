@@ -6,6 +6,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -21,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Read-only WoW: Forever Auction House telemetry companion (0% ToS risk)")]
 [assembly: AssemblyCompany("Goblin Broker: Forever")]
 [assembly: AssemblyProduct("Goblin Broker Desktop")]
-[assembly: AssemblyVersion("3.0.0.0")]
-[assembly: AssemblyFileVersion("3.0.0.0")]
+[assembly: AssemblyVersion("3.1.0.0")]
+[assembly: AssemblyFileVersion("3.1.0.0")]
 
 namespace GoblinBrokerDesktop
 {
@@ -513,13 +514,20 @@ namespace GoblinBrokerDesktop
         private static extern bool ReleaseCapture();
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool AddClipboardFormatListener(IntPtr hwnd);
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
         [DllImport("dwmapi.dll", PreserveSig = true)]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         private const int WM_NCLBUTTONDOWN = 0xA1;
         private const int HT_CAPTION = 0x2;
+        private const int WM_CLIPBOARDUPDATE = 0x031D;
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         private const int DWMWCP_ROUND = 2;
+        private const string CLIP_PREFIX = "GB_LIVE_V2:";
+        private const string GITHUB_LATEST_API = "https://api.github.com/repos/DRemesnik/wow-auction-scanner/releases/latest";
 
         private readonly string _appDataDir;
         private readonly string _configPath;
@@ -530,8 +538,12 @@ namespace GoblinBrokerDesktop
         private FileSystemWatcher _watcher;
         private System.Windows.Forms.Timer _debounceTimer;
         private bool _isSyncing;
+        private bool _isUpdatingAddon;
         private bool _allowClose;
         private bool _settingsExpanded;
+        private string _lastClipHash = "";
+        private string _latestTag = "";
+        private string _latestZipUrl = "";
 
         private const int CompactHeight = 452;
         private const int ExpandedHeight = 594;
@@ -545,6 +557,7 @@ namespace GoblinBrokerDesktop
         private Label _lblKpiMeta;
         private Label _lblModeBadge;
         private ObsidianButton _btnSyncNow;
+        private ObsidianButton _btnUpdateAddon;
         private ObsidianButton _btnSettings;
         private RoundedPanel _settingsCard;
         private TextBox _txtSvPath;
@@ -569,13 +582,14 @@ namespace GoblinBrokerDesktop
             InitializeTray();
             SetupWatcher();
 
-            Log("Goblin Broker: Desktop v3.0 запущен (0% CPU · Read-Only).", Theme.AccentCyan);
+            Log("Goblin Broker: Desktop v3.1 запущен (0% CPU · Read-Only · Ctrl+C синк).", Theme.AccentCyan);
             if (!string.IsNullOrEmpty(_cfg.SavedVarsPath) && File.Exists(_cfg.SavedVarsPath))
                 Log("Найден SavedVariables: " + Path.GetFileName(_cfg.SavedVarsPath), Theme.TextMuted);
             else
                 Log("Файл ForeverSniper.lua не найден — откройте «Настройки».", Theme.AccentGold);
 
             UpdateModeBadge();
+            CheckAddonUpdateAsync();
 
             if (startMinimized)
             {
@@ -593,8 +607,24 @@ namespace GoblinBrokerDesktop
             {
                 int pref = DWMWCP_ROUND;
                 DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
+                AddClipboardFormatListener(Handle);
             }
             catch { }
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            try { RemoveClipboardFormatListener(Handle); } catch { }
+            base.OnHandleDestroyed(e);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_CLIPBOARDUPDATE)
+            {
+                HandleClipboardUpdate();
+            }
+            base.WndProc(ref m);
         }
 
         private void DragWindow(object sender, MouseEventArgs e)
@@ -895,9 +925,9 @@ namespace GoblinBrokerDesktop
             // Primary Action Row (Deep Obsidian Tinted Buttons — high contrast!)
             _btnSyncNow = new ObsidianButton
             {
-                Text = "Синхронизировать сейчас",
+                Text = "Синхронизировать",
                 Location = new Point(18, 210),
-                Size = new Size(228, 38),
+                Size = new Size(164, 38),
                 CornerRadius = 9,
                 NormalBg = Color.FromArgb(11, 46, 34),
                 HoverBg = Color.FromArgb(16, 66, 48),
@@ -909,9 +939,9 @@ namespace GoblinBrokerDesktop
 
             var btnDash = new ObsidianButton
             {
-                Text = "Открыть Дэшборд",
-                Location = new Point(256, 210),
-                Size = new Size(166, 38),
+                Text = "Дэшборд",
+                Location = new Point(190, 210),
+                Size = new Size(102, 38),
                 CornerRadius = 9,
                 NormalBg = Color.FromArgb(11, 38, 56),
                 HoverBg = Color.FromArgb(16, 56, 82),
@@ -921,17 +951,32 @@ namespace GoblinBrokerDesktop
             btnDash.Click += (s, e) => OpenDashboard();
             Controls.Add(btnDash);
 
-            _btnSettings = new ObsidianButton
+            _btnUpdateAddon = new ObsidianButton
             {
-                Text = "Настройки ▾",
-                Location = new Point(432, 210),
-                Size = new Size(114, 38),
+                Text = "Обновить аддон",
+                Location = new Point(300, 210),
+                Size = new Size(138, 38),
                 CornerRadius = 9,
                 NormalBg = Theme.BgCard,
                 HoverBg = Theme.BgCardElev,
                 BorderCol = Theme.BorderBright,
                 TextCol = Theme.TextSecondary,
-                Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold)
+                Font = new Font("Segoe UI Semibold", 8.8f, FontStyle.Bold)
+            };
+            _btnUpdateAddon.Click += (s, e) => InstallAddonUpdateAsync();
+            Controls.Add(_btnUpdateAddon);
+
+            _btnSettings = new ObsidianButton
+            {
+                Text = "Опции ▾",
+                Location = new Point(446, 210),
+                Size = new Size(100, 38),
+                CornerRadius = 9,
+                NormalBg = Theme.BgCard,
+                HoverBg = Theme.BgCardElev,
+                BorderCol = Theme.BorderBright,
+                TextCol = Theme.TextSecondary,
+                Font = new Font("Segoe UI Semibold", 8.8f, FontStyle.Bold)
             };
             _btnSettings.Click += (s, e) => ToggleSettingsDrawer();
             Controls.Add(_btnSettings);
@@ -1077,7 +1122,7 @@ namespace GoblinBrokerDesktop
             // Minimal Footer
             _lblFooter = new Label
             {
-                Text = "v3.0 · 0% CPU idle · Privacy Self-Audit: только анонимные рыночные цены",
+                Text = "v3.1 · 0% CPU idle · Privacy Self-Audit · Ctrl+C синк + 1-клик обновление аддона",
                 Font = new Font("Segoe UI", 8f),
                 ForeColor = Color.FromArgb(88, 102, 124),
                 Location = new Point(20, 426),
@@ -1137,7 +1182,7 @@ namespace GoblinBrokerDesktop
         {
             _settingsExpanded = !_settingsExpanded;
             _settingsCard.Visible = _settingsExpanded;
-            _btnSettings.Text = _settingsExpanded ? "Настройки ▴" : "Настройки ▾";
+            _btnSettings.Text = _settingsExpanded ? "Опции ▴" : "Опции ▾";
 
             int logTop = _settingsExpanded ? 438 : 296;
             _logCard.Location = new Point(18, logTop);
@@ -1448,9 +1493,331 @@ namespace GoblinBrokerDesktop
             }
         }
 
+        private void HandleClipboardUpdate()
+        {
+            if (!_cfg.AutoSync || _isSyncing) return;
+            try
+            {
+                if (!Clipboard.ContainsText()) return;
+                string raw = Clipboard.GetText();
+                if (string.IsNullOrEmpty(raw) || !raw.StartsWith(CLIP_PREFIX, StringComparison.Ordinal)) return;
+
+                string json = raw.Substring(CLIP_PREFIX.Length).Trim();
+                if (json.Length < 20 || json.Length > 260000) return;
+
+                string hash = json.Length + ":" + json.GetHashCode();
+                if (hash == _lastClipHash) return;
+                _lastClipHash = hash;
+
+                // Parse JSON + Privacy Self-Audit on clipboard packet
+                Dictionary<string, object> parsed;
+                try
+                {
+                    var ser = new JavaScriptSerializer { MaxJsonLength = 512 * 1024 };
+                    parsed = ser.Deserialize<Dictionary<string, object>>(json);
+                }
+                catch
+                {
+                    return;
+                }
+                if (parsed == null || !parsed.ContainsKey("source") || Convert.ToString(parsed["source"]) != "ForeverSniper" || !parsed.ContainsKey("items"))
+                    return;
+
+                string[] badKeys = new[] { "presets", "keybinds", "character", "account", "gold", "money", "bait", "watchlist", "sessionLog" };
+                foreach (string bad in badKeys)
+                {
+                    if (parsed.ContainsKey(bad) || json.IndexOf("\"" + bad + "\"", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        Log("[ERR] Privacy Audit заблокировал Ctrl+C пакет: " + bad, Theme.AccentRed);
+                        return;
+                    }
+                }
+
+                string endpoint = _cfg.EndpointUrl;
+                if (string.IsNullOrWhiteSpace(endpoint)) return;
+
+                _isSyncing = true;
+                _btnSyncNow.Enabled = false;
+                SetStatus("Мгновенный синк (Ctrl+C)...", Theme.AccentCyan);
+
+                Task.Run(() =>
+                {
+                    try
+                    {
+                        PushViaHttps(endpoint, json);
+                        string ts = DateTime.Now.ToString("HH:mm:ss");
+                        SafeUi(() =>
+                        {
+                            SetStatus("Синхронизировано · Ctrl+C OK", Theme.AccentGreen);
+                            _lblKpiMeta.Text = ts + " (Ctrl+C)";
+                            Log("[OK] Мгновенная отправка (Ctrl+C): " + (json.Length / 1024.0).ToString("0.0") + " КБ -> HTTPS OK", Theme.AccentGreen);
+                            if (_trayIcon != null)
+                                _trayIcon.ShowBalloonTip(1600, "Goblin Broker: Синхронизировано", "Данные сканера отправлены на сайт без /reload!", ToolTipIcon.Info);
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        SafeUi(() =>
+                        {
+                            SetStatus("Ошибка Ctrl+C синка", Theme.AccentRed);
+                            Log("[ERR] Ctrl+C синк: " + ex.Message, Theme.AccentRed);
+                        });
+                    }
+                    finally
+                    {
+                        SafeUi(() =>
+                        {
+                            _isSyncing = false;
+                            _btnSyncNow.Enabled = true;
+                        });
+                    }
+                });
+            }
+            catch { }
+        }
+
+        private string GetAddonsDir()
+        {
+            if (string.IsNullOrWhiteSpace(_cfg.SavedVarsPath)) return "";
+            string p = _cfg.SavedVarsPath;
+            int idx = p.IndexOf(@"\WTF\", StringComparison.OrdinalIgnoreCase);
+            if (idx > 0) return Path.Combine(p.Substring(0, idx), @"Interface\AddOns");
+            return "";
+        }
+
+        private string GetInstalledAddonVersion()
+        {
+            try
+            {
+                string addonsDir = GetAddonsDir();
+                if (string.IsNullOrEmpty(addonsDir)) return "";
+                string toc = Path.Combine(addonsDir, "ForeverSniper", "ForeverSniper.toc");
+                if (!File.Exists(toc)) return "";
+                foreach (string line in File.ReadAllLines(toc, Encoding.UTF8))
+                {
+                    if (line.StartsWith("## Version:", StringComparison.OrdinalIgnoreCase))
+                        return line.Substring("## Version:".Length).Trim();
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        private void CheckAddonUpdateAsync()
+        {
+            Task.Run(() =>
+            {
+                try
+                {
+                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+                    var req = (HttpWebRequest)WebRequest.Create(GITHUB_LATEST_API);
+                    req.Method = "GET";
+                    req.Timeout = 10000;
+                    req.UserAgent = "GoblinBrokerDesktop/3.1";
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        var ser = new JavaScriptSerializer();
+                        var obj = ser.Deserialize<Dictionary<string, object>>(sr.ReadToEnd());
+                        if (obj == null || !obj.ContainsKey("tag_name")) return;
+                        string tag = Convert.ToString(obj["tag_name"]) ?? "";
+                        string zipUrl = "";
+                        var assets = obj.ContainsKey("assets") ? obj["assets"] as System.Collections.ArrayList : null;
+                        if (assets != null)
+                        {
+                            foreach (var a in assets)
+                            {
+                                var ad = a as Dictionary<string, object>;
+                                if (ad == null) continue;
+                                string nm = ad.ContainsKey("name") ? Convert.ToString(ad["name"]) : "";
+                                if (nm.StartsWith("ForeverSniper", StringComparison.OrdinalIgnoreCase) && nm.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    zipUrl = Convert.ToString(ad["browser_download_url"]) ?? "";
+                                    break;
+                                }
+                            }
+                        }
+                        _latestTag = tag;
+                        _latestZipUrl = zipUrl;
+                        string localVer = GetInstalledAddonVersion();
+                        string cleanTag = tag.TrimStart('v', 'V');
+                        bool hasNew = !string.IsNullOrEmpty(zipUrl) && (string.IsNullOrEmpty(localVer) || !localVer.StartsWith(cleanTag, StringComparison.OrdinalIgnoreCase));
+
+                        SafeUi(() =>
+                        {
+                            if (hasNew)
+                            {
+                                _btnUpdateAddon.Text = "Обновить " + tag;
+                                _btnUpdateAddon.NormalBg = Color.FromArgb(46, 32, 10);
+                                _btnUpdateAddon.HoverBg = Color.FromArgb(66, 46, 14);
+                                _btnUpdateAddon.BorderCol = Theme.AccentGold;
+                                _btnUpdateAddon.TextCol = Theme.AccentGold;
+                                _btnUpdateAddon.Invalidate();
+                                Log("Доступно обновление аддона " + tag + " (установлена " + (string.IsNullOrEmpty(localVer) ? "не найдена" : localVer) + ").", Theme.AccentGold);
+                            }
+                            else if (!string.IsNullOrEmpty(tag))
+                            {
+                                _btnUpdateAddon.Text = "Аддон " + tag + " ✓";
+                                _btnUpdateAddon.Invalidate();
+                            }
+                        });
+                    }
+                }
+                catch { }
+            });
+        }
+
+        private static bool IsTrustedGitHubUrl(string url)
+        {
+            Uri u;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out u)) return false;
+            if (u.Scheme != Uri.UriSchemeHttps) return false;
+            string h = (u.Host ?? "").ToLowerInvariant();
+            return h == "github.com" || h.EndsWith(".githubusercontent.com");
+        }
+
+        private static readonly HashSet<string> AllowedAddonExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".lua", ".toc", ".xml", ".tga", ".blp", ".ogg", ".mp3", ".ttf"
+        };
+
+        private static void SafeExtractAddonZip(string zipPath, string destRoot)
+        {
+            Directory.CreateDirectory(destRoot);
+            string fullRoot = Path.GetFullPath(destRoot);
+            if (!fullRoot.EndsWith(Path.DirectorySeparatorChar.ToString()))
+                fullRoot += Path.DirectorySeparatorChar;
+
+            long totalBytes = 0;
+            const long maxTotalBytes = 20 * 1024 * 1024; // 20 MB Zip-Bomb cap
+
+            using (var archive = ZipFile.OpenRead(zipPath))
+            {
+                foreach (var entry in archive.Entries)
+                {
+                    if (string.IsNullOrEmpty(entry.Name)) continue; // directory entry
+                    string ext = Path.GetExtension(entry.Name);
+                    if (!AllowedAddonExts.Contains(ext)) continue;
+
+                    totalBytes += entry.Length;
+                    if (totalBytes > maxTotalBytes)
+                        throw new InvalidOperationException("Архив превышает лимит безопасности (20 МБ).");
+
+                    string destPath = Path.GetFullPath(Path.Combine(fullRoot, entry.FullName));
+                    if (!destPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Обнаружена попытка Zip-Slip: " + entry.FullName);
+
+                    Directory.CreateDirectory(Path.GetDirectoryName(destPath));
+                    entry.ExtractToFile(destPath, true);
+                }
+            }
+        }
+
+        private void InstallAddonUpdateAsync()
+        {
+            if (_isUpdatingAddon) return;
+            string addonsDir = GetAddonsDir();
+            if (string.IsNullOrEmpty(addonsDir))
+            {
+                Log("[ERR] Не найдена папка WoW AddOns — укажите ForeverSniper.lua в «Опции».", Theme.AccentRed);
+                return;
+            }
+            string zipUrl = _latestZipUrl;
+            string tag = _latestTag;
+            if (string.IsNullOrEmpty(zipUrl))
+            {
+                Log("Проверяю свежий релиз на GitHub...", Theme.TextMuted);
+                CheckAddonUpdateAsync();
+                return;
+            }
+            if (!IsTrustedGitHubUrl(zipUrl))
+            {
+                Log("[ERR] Отклонён недоверенный URL обновления.", Theme.AccentRed);
+                return;
+            }
+
+            _isUpdatingAddon = true;
+            _btnUpdateAddon.Enabled = false;
+            _btnUpdateAddon.Text = "Скачивание...";
+            _btnUpdateAddon.Invalidate();
+
+            Task.Run(() =>
+            {
+                string uid = Guid.NewGuid().ToString("N");
+                string tmpZip = Path.Combine(Path.GetTempPath(), "ForeverSniper_" + uid + ".zip");
+                string tmpExt = Path.Combine(Path.GetTempPath(), "ForeverSniper_ext_" + uid);
+                try
+                {
+                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+                    using (var wc = new WebClient())
+                    {
+                        wc.Headers.Add("User-Agent", "GoblinBrokerDesktop/3.1");
+                        wc.DownloadFile(zipUrl, tmpZip);
+                    }
+                    SafeExtractAddonZip(tmpZip, tmpExt);
+
+                    string srcAddon = Directory.Exists(Path.Combine(tmpExt, "ForeverSniper"))
+                        ? Path.Combine(tmpExt, "ForeverSniper")
+                        : tmpExt;
+                    string dstAddon = Path.Combine(addonsDir, "ForeverSniper");
+                    Directory.CreateDirectory(dstAddon);
+                    CopyDirectoryRecursive(srcAddon, dstAddon);
+
+                    SafeUi(() =>
+                    {
+                        _btnUpdateAddon.Text = "Аддон " + tag + " ✓";
+                        _btnUpdateAddon.NormalBg = Theme.BgCard;
+                        _btnUpdateAddon.BorderCol = Theme.AccentGreen;
+                        _btnUpdateAddon.TextCol = Theme.AccentGreen;
+                        _btnUpdateAddon.Invalidate();
+                        Log("[OK] Аддон обновлён до " + tag + "! Сделайте /reload в WoW.", Theme.AccentGreen);
+                        if (_trayIcon != null)
+                            _trayIcon.ShowBalloonTip(2400, "Goblin Broker обновлён", "Установлен аддон " + tag + ". Сделайте /reload в игре.", ToolTipIcon.Info);
+                    });
+                }
+                catch (Exception ex)
+                {
+                    SafeUi(() => Log("[ERR] Ошибка обновления аддона: " + ex.Message, Theme.AccentRed));
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
+                    try { if (Directory.Exists(tmpExt)) Directory.Delete(tmpExt, true); } catch { }
+                    SafeUi(() =>
+                    {
+                        _isUpdatingAddon = false;
+                        _btnUpdateAddon.Enabled = true;
+                    });
+                }
+            });
+        }
+
+        private static void CopyDirectoryRecursive(string srcDir, string dstDir)
+        {
+            Directory.CreateDirectory(dstDir);
+            foreach (string file in Directory.GetFiles(srcDir))
+            {
+                string dest = Path.Combine(dstDir, Path.GetFileName(file));
+                File.Copy(file, dest, true);
+            }
+            foreach (string sub in Directory.GetDirectories(srcDir))
+            {
+                CopyDirectoryRecursive(sub, Path.Combine(dstDir, Path.GetFileName(sub)));
+            }
+        }
+
         private void OpenDashboard()
         {
-            try { Process.Start(_cfg.DashboardUrl); } catch { }
+            try
+            {
+                Uri u;
+                if (Uri.TryCreate(_cfg.DashboardUrl, UriKind.Absolute, out u) &&
+                    (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp))
+                {
+                    Process.Start(u.AbsoluteUri);
+                }
+            }
+            catch { }
         }
 
         private static bool IsAutostartEnabled()

@@ -476,6 +476,13 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
 
   local clearBtn = NS.CreateFlatButton(nil, filterBar, 46, 18, "Сброс")
   clearBtn:SetPoint("RIGHT", 0, 0)
+
+  local arbOpenBtn = NS.CreateFlatButton(nil, filterBar, 94, 18, "Вендор/Распыл")
+  arbOpenBtn:SetPoint("RIGHT", clearBtn, "LEFT", -4, 0)
+  arbOpenBtn:SetColors({ 0.04, 0.17, 0.13, 1 }, { 0.06, 0.25, 0.18, 1 }, { 0.06, 0.76, 0.52, 0.80 }, { 0.88, 1, 0.94 })
+  arbOpenBtn:SetScript("OnClick", function()
+    if NS.ToggleArbitrageFrame then NS.ToggleArbitrageFrame() end
+  end)
   clearBtn:SetColors({ 0.20, 0.08, 0.11, 1 }, { 0.42, 0.12, 0.16, 1 }, { 0.55, 0.18, 0.24, 0.8 }, { 0.95, 0.72, 0.75 })
   clearBtn:SetScript("OnClick", function(self)
     local now = GetTime and GetTime() or 0
@@ -691,8 +698,98 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
     end
   end)
 
+  -- Instant Ctrl+C Sync Popup (zero /reload, zero AH close; caught by GoblinBrokerDesktop.exe)
+  local syncPop = CreateFrame("Frame", "ForeverSniperInstantSyncPop", UIParent, "BackdropTemplate")
+  syncPop:SetSize(390, 96)
+  syncPop:SetPoint("CENTER", 0, 80)
+  syncPop:SetFrameStrata("DIALOG")
+  syncPop:SetBackdrop(NS.FLAT_BACKDROP)
+  if NS.ApplyRoundedSurface then NS.ApplyRoundedSurface(syncPop, "panel") end
+  syncPop:SetBackdropColor(0.06, 0.075, 0.11, 0.98)
+  syncPop:SetBackdropBorderColor(0.06, 0.74, 0.92, 0.85)
+  syncPop:Hide()
+
+  local syncTitle = syncPop:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  syncTitle:SetPoint("TOPLEFT", 14, -10)
+  syncTitle:SetText("|cff38bdf8Отправить на сайт без /reload|r")
+
+  local syncHint = syncPop:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  syncHint:SetPoint("TOPLEFT", 14, -28)
+  syncHint:SetText("|cff94a3b8Нажмите |cfff8fafcCtrl+C|r — Desktop App сразу отправит данные (ESC закрыть)|r")
+
+  local syncEdit = CreateFrame("EditBox", nil, syncPop, "BackdropTemplate")
+  syncEdit:SetSize(362, 26)
+  syncEdit:SetPoint("BOTTOMLEFT", 14, 14)
+  syncEdit:SetBackdrop(NS.FLAT_BACKDROP)
+  syncEdit:SetBackdropColor(0.03, 0.04, 0.07, 1)
+  syncEdit:SetBackdropBorderColor(0.06, 0.74, 0.92, 0.50)
+  syncEdit:SetFontObject("GameFontHighlightSmall")
+  syncEdit:SetTextInsets(8, 8, 0, 0)
+  syncEdit:SetAutoFocus(false)
+  syncEdit:SetScript("OnEscapePressed", function() syncPop:Hide() end)
+  syncEdit:SetScript("OnKeyDown", function(self, key)
+    if key == "C" and IsControlKeyDown and IsControlKeyDown() then
+      if C_Timer and C_Timer.After then
+        C_Timer.After(0.12, function()
+          syncPop:Hide()
+          if NS.ShowScannerToast then NS.ShowScannerToast("|cff10b981Пакет скопирован — Desktop App отправляет на сайт!|r", 4) end
+        end)
+      else
+        syncPop:Hide()
+      end
+    end
+  end)
+
+  local function BuildInstantSyncPayload()
+    local db = EnsureMarketDB()
+    local nowSys = time and time() or 0
+    local parts = {}
+    local cnt = 0
+    for id, r in pairs(db) do
+      if type(r) == "table" and (tonumber(r.p1) or 0) > 0 then
+        cnt = cnt + 1
+        local fields = {}
+        local function addNum(k, v, rnd)
+          local n = tonumber(v)
+          if n and n == n and n ~= math.huge and n ~= -math.huge then
+            if rnd then table.insert(fields, string.format('"%s":%.1f', k, n))
+            else table.insert(fields, string.format('"%s":%.0f', k, math.floor(n))) end
+          end
+        end
+        addNum("p1", r.p1); addNum("q1", r.q1); addNum("p2", r.p2)
+        addNum("wallQty", r.wallQty); addNum("wall10Qty", r.wall10Qty); addNum("wall15Qty", r.wall15Qty)
+        addNum("resetCost15", r.resetCost15); addNum("totalDepth", r.totalDepth)
+        addNum("spreadPct", r.spreadPct, true); addNum("vDrain", r.vDrain, true)
+        addNum("cls", r.cls); addNum("sniperScore", r.sniperScore); addNum("confidence", r.confidence)
+        if (tonumber(r.dipCount) or 0) > 0 then addNum("dipCount", r.dipCount) end
+        addNum("scans", r.scans); addNum("updatedAt", r.updatedAt)
+        table.insert(parts, string.format('"%d":{%s}', tonumber(id) or 0, table.concat(fields, ",")))
+      end
+    end
+    if cnt == 0 then return nil, 0 end
+    local json = string.format(
+      'GB_LIVE_V2:{"version":2,"source":"ForeverSniper","updated_ts":%d,"items_count":%d,"items":{%s},"salesByName":{}}',
+      nowSys, cnt, table.concat(parts, ",")
+    )
+    return json, cnt
+  end
+
+  NS.OpenInstantSyncPopup = function()
+    local payload, cnt = BuildInstantSyncPayload()
+    if not payload or cnt == 0 then return end
+    syncTitle:SetText(string.format("|cff38bdf8Отправить %d поз. на сайт (без /reload)|r", cnt))
+    syncEdit:SetText(payload)
+    syncPop:Show()
+    syncEdit:SetFocus()
+    syncEdit:HighlightText()
+  end
+
   scannerStartBtn:SetScript("OnClick", function()
+    local wasRunning = ForeverSniperDB and ForeverSniperDB.autoScan and (state.scanMode == "scanner")
     if NS.ToggleScan then NS.ToggleScan() end
+    if wasRunning and NS.OpenInstantSyncPopup then
+      NS.OpenInstantSyncPopup()
+    end
   end)
 
   local scannerDetailsBtn = NS.CreateFlatButton(nil, footerRow, 136, 44, "Детали рынка")

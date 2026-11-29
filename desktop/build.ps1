@@ -38,6 +38,8 @@ $argsList = @(
   "/r:System.Drawing.dll",
   "/r:System.Windows.Forms.dll",
   "/r:System.Web.Extensions.dll",
+  "/r:System.IO.Compression.dll",
+  "/r:System.IO.Compression.FileSystem.dll",
   $srcFile
 )
 
