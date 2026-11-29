@@ -8,42 +8,35 @@ if not f or not state then return end
 -- 100% Blizzard ToS Compliant: strictly read-only Browse scan + manual 1-click search
 -- ============================================================================
 
--- Classic Era / Forever Enchanting reagent fallback prices (copper) used only if not yet scanned in ForeverSniperDB.market
-local REAGENT_FALLBACK = {
-  [10940] = 600,    -- Strange Dust
-  [11083] = 1800,   -- Soul Dust
-  [11137] = 2200,   -- Vision Dust
-  [11176] = 3500,   -- Dream Dust
-  [16204] = 8500,   -- Illusion Dust
-  [10938] = 2500,   -- Lesser Magic Essence
-  [10939] = 7500,   -- Greater Magic Essence
-  [10998] = 4500,   -- Lesser Astral Essence
-  [11082] = 13500,  -- Greater Astral Essence
-  [11134] = 6000,   -- Lesser Mystic Essence
-  [11135] = 18000,  -- Greater Mystic Essence
-  [11174] = 9000,   -- Lesser Nether Essence
-  [11175] = 27000,  -- Greater Nether Essence
-  [16202] = 16000,  -- Lesser Eternal Essence
-  [16203] = 48000,  -- Greater Eternal Essence
-  [10978] = 4000,   -- Small Glimmering Shard
-  [11084] = 12000,  -- Large Glimmering Shard
-  [11138] = 9000,   -- Small Glowing Shard
-  [11139] = 18000,  -- Large Glowing Shard
-  [11177] = 12000,  -- Small Radiant Shard
-  [11178] = 32000,  -- Large Radiant Shard
-  [14343] = 15000,  -- Small Brilliant Shard
-  [14344] = 45000,  -- Large Brilliant Shard
-  [20725] = 35000,  -- Nexus Crystal (Epic DE)
+-- Enchanting reagent IDs for live price lookup (NO inflated hardcoded fallbacks!)
+local REAGENT_IDS = {
+  [10940] = true, [11083] = true, [11137] = true, [11176] = true, [16204] = true,
+  [10938] = true, [10939] = true, [10998] = true, [11082] = true, [11134] = true,
+  [11135] = true, [11174] = true, [11175] = true, [16202] = true, [16203] = true,
+  [10978] = true, [11084] = true, [11138] = true, [11139] = true, [11177] = true,
+  [11178] = true, [14343] = true, [14344] = true, [20725] = true,
 }
 
+local liveReagentPrices = {} -- populated from Step 1 live AH Enchanting browse
+
 local function GetReagentPrice(itemID)
+  -- Priority 1: Live price just fetched from AH Enchanting category during this scan
+  local lp = liveReagentPrices[itemID]
+  if lp and lp > 0 then return lp end
+  -- Priority 2: Live Auctionator DB price if installed (exact server price)
+  if Auctionator and Auctionator.API and Auctionator.API.v1 and Auctionator.API.v1.GetAuctionPriceByItemID then
+    local ok, ap = pcall(Auctionator.API.v1.GetAuctionPriceByItemID, "GoblinBroker", itemID)
+    if ok and tonumber(ap) and tonumber(ap) > 0 then return tonumber(ap) end
+  end
+  -- Priority 3: ForeverSniperDB.market scanned price
   local db = ForeverSniperDB and ForeverSniperDB.market
   local rec = db and db[itemID]
   if rec then
     if (tonumber(rec.p1) or 0) > 0 then return tonumber(rec.p1) end
     if (tonumber(rec.p2) or 0) > 0 then return tonumber(rec.p2) end
   end
-  return REAGENT_FALLBACK[itemID] or 0
+  -- Never invent fake inflated prices
+  return 0
 end
 
 local SafeGetItemInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
@@ -169,19 +162,18 @@ topCtrl:SetPoint("TOPLEFT", 18, -56)
 topCtrl:SetPoint("TOPRIGHT", -18, -56)
 topCtrl:SetHeight(28)
 
-local arbVendorTotLbl = topCtrl:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-arbVendorTotLbl:SetPoint("LEFT", 2, 0)
-arbVendorTotLbl:SetJustifyH("LEFT")
-arbVendorTotLbl:SetText("|cff10b981Вендор:|r |cff64748b0 поз. (0)|r")
-
-local arbDeTotLbl = topCtrl:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-arbDeTotLbl:SetPoint("LEFT", 230, 0)
-arbDeTotLbl:SetJustifyH("LEFT")
-arbDeTotLbl:SetText("|cff38bdf8Распыл:|r |cff64748b0 поз. (0)|r")
+local arbPriceSrcLbl = topCtrl:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+arbPriceSrcLbl:SetPoint("LEFT", 2, 0)
+arbPriceSrcLbl:SetWidth(300)
+arbPriceSrcLbl:SetJustifyH("LEFT")
+arbPriceSrcLbl:SetWordWrap(false)
+arbPriceSrcLbl:SetText("|cff94a3b8Цены реагентов:|r |cff38bdf8живой скан АХ|r")
 
 local arbStatus = topCtrl:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 arbStatus:SetPoint("RIGHT", -206, 0)
+arbStatus:SetWidth(210)
 arbStatus:SetJustifyH("RIGHT")
+arbStatus:SetWordWrap(false)
 arbStatus:SetText("|cff64748bГотов к скану|r")
 
 local arbScanBtn = NS.CreateFlatButton(nil, topCtrl, 196, 26, "СКАНИРОВАТЬ ВЕНДОР / РАСПЫЛ")
@@ -399,16 +391,14 @@ local function RenderSectionList(sec, rowsPool, list, isVendor)
 end
 
 local function RenderArbRows()
-  local fmt = NS.FormatCoins or function(c) return tostring(c) .. "c" end
-  local vSum = RenderSectionList(vendorSec, vendorRows, arbVendorResults, true)
-  local dSum = RenderSectionList(deSec, deRows, arbDeResults, false)
-  arbVendorTotLbl:SetText(string.format("|cff10b981Вендор:|r |cfff8fafc%d|r поз. %s", #arbVendorResults, vSum > 0 and ("|cff10b981(+" .. fmt(vSum) .. ")|r") or "|cff64748b(0)|r"))
-  arbDeTotLbl:SetText(string.format("|cff38bdf8Распыл:|r |cfff8fafc%d|r поз. %s", #arbDeResults, dSum > 0 and ("|cff38bdf8(+" .. fmt(dSum) .. ")|r") or "|cff64748b(0)|r"))
+  RenderSectionList(vendorSec, vendorRows, arbVendorResults, true)
+  RenderSectionList(deSec, deRows, arbDeResults, false)
 end
 
 -- Browse Scanner Engine (Armor + Weapons + Jewelry, 10-60, Green++)
 local arbScannedMap = {}
 local arbScannedTotal = 0
+local arbCurStep = nil
 
 local function ProcessBrowseResults()
   if not C_AuctionHouse then return 0, 0 end
@@ -424,54 +414,68 @@ local function ProcessBrowseResults()
 
   local uncached = 0
   local batchCnt = #results
+  local isReagentStep = arbCurStep and arbCurStep.isReagents
+  local loadedReagents = 0
   for i = 1, batchCnt do
     local r = results[i]
     local ik = r and r.itemKey
     local minP = r and tonumber(r.minPrice) or 0
     if ik and ik.itemID and minP > 0 then
-      local keyStr = tostring(ik.itemID) .. ":" .. tostring(ik.itemSuffix or 0) .. ":" .. tostring(ik.itemLevel or 0)
-      if not arbScannedMap[keyStr] then
-        arbScannedMap[keyStr] = true
-        arbScannedTotal = arbScannedTotal + 1
-      end
-      if (not seenVendor[keyStr] or not seenDe[keyStr]) and SafeGetItemInfo then
-        local name, link, quality, _, _, _, _, _, _, icon = SafeGetItemInfo(ik.itemID)
-        if not name then
-          uncached = uncached + 1
-          if C_Item and C_Item.RequestLoadItemDataByID then
-            pcall(C_Item.RequestLoadItemDataByID, ik.itemID)
-          end
-        else
-          local deNet, vendor = ComputeExpectedDE(ik.itemID, link or ik.itemID)
-          local vendorProfit = vendor - minP
-          local deProfit = deNet - minP
-          if not seenVendor[keyStr] and vendor > 0 and vendorProfit >= 100 then
-            seenVendor[keyStr] = true
-            table.insert(arbVendorResults, {
-              keyStr = keyStr, itemID = ik.itemID, itemKey = ik,
-              name = name, icon = icon,
-              minPrice = minP, targetVal = vendor, profit = vendorProfit,
-            })
-          end
-          if not seenDe[keyStr] and deNet > 0 and deProfit >= 2500 and minP <= deNet * 0.90 then
-            seenDe[keyStr] = true
-            table.insert(arbDeResults, {
-              keyStr = keyStr, itemID = ik.itemID, itemKey = ik,
-              name = name, icon = icon,
-              minPrice = minP, targetVal = deNet, profit = deProfit,
-            })
+      if isReagentStep then
+        if REAGENT_IDS[ik.itemID] then
+          liveReagentPrices[ik.itemID] = minP
+          loadedReagents = loadedReagents + 1
+        end
+      else
+        local keyStr = tostring(ik.itemID) .. ":" .. tostring(ik.itemSuffix or 0) .. ":" .. tostring(ik.itemLevel or 0)
+        if not arbScannedMap[keyStr] then
+          arbScannedMap[keyStr] = true
+          arbScannedTotal = arbScannedTotal + 1
+        end
+        if (not seenVendor[keyStr] or not seenDe[keyStr]) and SafeGetItemInfo then
+          local name, link, quality, _, _, _, _, _, _, icon = SafeGetItemInfo(ik.itemID)
+          if not name then
+            uncached = uncached + 1
+            if C_Item and C_Item.RequestLoadItemDataByID then
+              pcall(C_Item.RequestLoadItemDataByID, ik.itemID)
+            end
+          else
+            local deNet, vendor = ComputeExpectedDE(ik.itemID, link or ik.itemID)
+            local vendorProfit = vendor - minP
+            local deProfit = deNet - minP
+            if not seenVendor[keyStr] and vendor > 0 and vendorProfit >= 100 then
+              seenVendor[keyStr] = true
+              table.insert(arbVendorResults, {
+                keyStr = keyStr, itemID = ik.itemID, itemKey = ik,
+                name = name, icon = icon,
+                minPrice = minP, targetVal = vendor, profit = vendorProfit,
+              })
+            end
+            if not seenDe[keyStr] and deNet > 0 and deProfit >= 2500 and minP <= deNet * 0.90 then
+              seenDe[keyStr] = true
+              table.insert(arbDeResults, {
+                keyStr = keyStr, itemID = ik.itemID, itemKey = ik,
+                name = name, icon = icon,
+                minPrice = minP, targetVal = deNet, profit = deProfit,
+              })
+            end
           end
         end
       end
     end
   end
-  RenderArbRows()
+  if isReagentStep then
+    local liveCnt = 0
+    for _ in pairs(liveReagentPrices) do liveCnt = liveCnt + 1 end
+    arbPriceSrcLbl:SetText(string.format("|cff94a3b8Реагенты распыла:|r |cff10b981%d живых цен АХ|r", liveCnt))
+  else
+    RenderArbRows()
+  end
   return batchCnt, uncached
 end
 
 local arbTotalSteps = 0
 local arbDoneSteps = 0
-local arbCurStep = nil
 local arbCurPage = 0
 local arbPhase = "idle" -- "idle" | "wait_results" | "wait_next"
 local arbPhaseAt = 0
@@ -636,6 +640,7 @@ arbScanBtn:SetScript("OnClick", function()
   arbVendorResults = {}
   arbDeResults = {}
   arbScannedMap = {}
+  liveReagentPrices = {}
   arbScannedTotal = 0
   arbDoneSteps = 0
   arbRetryCacheAt = 0
@@ -645,6 +650,7 @@ arbScanBtn:SetScript("OnClick", function()
   local fEpic = (Enum and Enum.AuctionHouseFilter and Enum.AuctionHouseFilter.EpicQuality) or 7
   local qGreenPlus = { fUncommon, fRare, fEpic }
   arbQueue = {
+    { label = "Цены реагентов распыла (АХ)",  classID = 7, subClassID = 12, isReagents = true },
     { label = "Броня 45–60 (зелёная++)",      classID = 4,                  filters = qGreenPlus, minLevel = 45, maxLevel = 60 },
     { label = "Оружие 45–60 (зелёная++)",     classID = 2,                  filters = qGreenPlus, minLevel = 45, maxLevel = 60 },
     { label = "Бижутерия 10–60 (зелёная++)",  classID = 4, subClassID = 0,  filters = qGreenPlus, minLevel = 10, maxLevel = 60 },
