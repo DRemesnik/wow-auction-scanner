@@ -43,6 +43,10 @@ jobs:
             if [ -f _pages/ah_tracker.sqlite ]; then
               cp _pages/ah_tracker.sqlite data/ah_tracker.sqlite
             fi
+            if [ -f _pages/live_telemetry.json ]; then
+              cp _pages/live_telemetry.json data/live_telemetry.json
+            fi
+            curl -fsSL "https://goblin-broker-telemetry.d-remesnik-au.workers.dev/live_telemetry.json" -o data/live_telemetry.json || true
           else
             git worktree add --orphan -b gh-pages _pages
           fi

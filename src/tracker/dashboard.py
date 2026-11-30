@@ -128,6 +128,52 @@ class DashboardItemRow:
     icon_url: str | None = None
     description_ru: str | None = None
     quality: str | None = None
+    reagents_list: tuple[tuple[int, int], ...] | None = None
+    output_qty: int = 1
+    trend_pct: float | None = None
+    trend_dir: str = "—"
+
+
+def _compute_price_trend(history_pts: list[list] | None) -> tuple[float | None, str]:
+    """Compute robust multi-day price trend (recent 24h median vs prior baseline median)."""
+    if not history_pts or len(history_pts) < 4:
+        return None, "—"
+    valid = [(str(p[0]), int(p[1])) for p in history_pts if int(p[1]) > 0]
+    if len(valid) < 4:
+        return None, "—"
+    try:
+        t_end = datetime.strptime(valid[-1][0][:16], "%Y-%m-%d %H:%M")
+        recent_vals: list[int] = []
+        prior_vals: list[int] = []
+        for ts_s, val in valid:
+            dt_h = (t_end - datetime.strptime(ts_s[:16], "%Y-%m-%d %H:%M")).total_seconds() / 3600.0
+            if dt_h <= 24.0:
+                recent_vals.append(val)
+            else:
+                prior_vals.append(val)
+        if len(prior_vals) < 2 or len(recent_vals) < 2:
+            cut = max(2, (len(valid) * 2) // 3)
+            prior_vals = [v for _, v in valid[:cut]]
+            recent_vals = [v for _, v in valid[cut:]]
+    except Exception:
+        cut = max(2, (len(valid) * 2) // 3)
+        prior_vals = [v for _, v in valid[:cut]]
+        recent_vals = [v for _, v in valid[cut:]]
+
+    if not prior_vals or not recent_vals:
+        return None, "—"
+    s_pri = sorted(prior_vals)
+    s_rec = sorted(recent_vals)
+    med_pri = s_pri[len(s_pri) // 2]
+    med_rec = s_rec[len(s_rec) // 2]
+    if med_pri <= 0:
+        return None, "—"
+    pct = round(((med_rec - med_pri) / med_pri) * 100.0, 1)
+    if pct >= 2.5:
+        return pct, "РАСТЁТ"
+    if pct <= -2.5:
+        return pct, "ПАДАЕТ"
+    return pct, "ФЛЭТ"
 
 
 def _classify_liquidity(avail: int, sample_size: int, current_min: int | None) -> str:
@@ -544,6 +590,7 @@ def build_dashboard_data(
                 if craft_cost > 0:
                     roi_pct = round((craft_profit / craft_cost) * 100.0, 1)
 
+            h_pts = history_map.get(iid)
             signal, sig_score, sig_reason = _evaluate_trade_decision(
                 current_min=cur_min,
                 p25=p25_val,
@@ -553,10 +600,11 @@ def build_dashboard_data(
                 roi_pct=roi_pct,
                 avail=avail_val,
                 sample_size=sample_val,
-                history_pts=history_map.get(iid),
+                history_pts=h_pts,
                 reagent_batches=reagent_batches,
             )
             liq_label = _classify_liquidity(avail_val, sample_val, cur_min)
+            trend_pct, trend_dir = _compute_price_trend(h_pts)
 
             # Skip curated items that have neither AH listings nor a craft recipe
             if cur_min is None and not is_craftable:
@@ -594,10 +642,25 @@ def build_dashboard_data(
                     icon_url=str(r["icon_url"]) if r["icon_url"] else None,
                     description_ru=str(r["description_ru"]) if r["description_ru"] else None,
                     quality=str(r["quality"]) if r["quality"] else None,
+                    reagents_list=active_reags,
+                    output_qty=out_qty,
+                    trend_pct=trend_pct,
+                    trend_dir=trend_dir,
                 )
             )
 
     items_out.sort(key=lambda x: (x.group_label, x.name_ru))
+    included_ids = {it.item_id for it in items_out}
+    extra_catalog: dict[str, list[str]] = {}
+    for cr in conn.execute("SELECT item_id, name_ru, icon_url, quality, category FROM items").fetchall():
+        cid = int(cr["item_id"])
+        if cid not in included_ids:
+            extra_catalog[str(cid)] = [
+                str(cr["name_ru"]),
+                str(cr["icon_url"]) if cr["icon_url"] else "",
+                str(cr["quality"]) if cr["quality"] else "COMMON",
+                _classify_item_group(cid, str(cr["category"] or "other")),
+            ]
     transmutes = build_transmute_report(conn, ah_fee_rate=ah_fee_rate, history_days=7, now=ref_now)
 
     return {
@@ -605,6 +668,7 @@ def build_dashboard_data(
         "snapshot": dict(latest_snap) if latest_snap else None,
         "house_id": house_id,
         "items": items_out,
+        "extra_catalog": extra_catalog,
         "history": history_map,
         "transmutes": transmutes,
     }
@@ -678,11 +742,17 @@ def render_dashboard_html(data: dict) -> str:
                 "icon": it.icon_url,
                 "desc": it.description_ru,
                 "quality": it.quality,
+                "r_list": [[rid, rqty] for rid, rqty in it.reagents_list] if it.reagents_list else None,
+                "out_qty": it.output_qty,
+                "trend_pct": it.trend_pct,
+                "trend_dir": it.trend_dir,
             }
             for it in data["items"]
         ],
         ensure_ascii=False,
     )
+    extra_catalog_json = json.dumps(data.get("extra_catalog", {}), ensure_ascii=False)
+    initial_live_json = json.dumps(data.get("initial_live"), ensure_ascii=False)
     history_json = json.dumps(data.get("history", {}), ensure_ascii=False)
 
     profitable_crafts = sum(1 for it in data["items"] if (it.craft_profit_copper or 0) > 0 and it.liquidity_label != "Низкая")
@@ -730,6 +800,7 @@ def render_dashboard_html(data: dict) -> str:
     prof_tabs_html = (
         '<button class="prof-tab active" data-view="overview">Обзор</button>'
         '<button class="prof-tab" data-view="signals">Сигналы</button>'
+        '<button class="prof-tab" data-view="live_scan" style="border-color:rgba(52,211,153,0.38);"><span style="color:#34D399;">●</span> Игровой скан <span class="tab-cnt" id="tabLiveScanCount">0</span></button>'
         + "".join(
             f'<button class="prof-tab" data-view="{html.escape(pname)}">{html.escape(pname)} <span class="tab-cnt">{prof_counts.get(pname, 0)}</span></button>'
             for pname in ordered_profs
@@ -1045,12 +1116,81 @@ def render_dashboard_html(data: dict) -> str:
   #toast {{ position: fixed; bottom: 20px; right: 24px; background: var(--card); border: 1px solid var(--pos); color: var(--text); padding: 9px 14px; border-radius: 10px; font-size: 12.5px; opacity: 0; pointer-events: none; transition: opacity .2s ease; box-shadow: 0 8px 24px rgba(0,0,0,0.45); z-index: 50; }}
   #toast.show {{ opacity: 1; }}
   .hidden {{ display: none !important; }}
+  .chart-toolbar {{
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+    margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--border);
+  }}
+  .seg-group {{
+    display: inline-flex; background: var(--rail); border: 1px solid var(--border);
+    border-radius: 7px; padding: 2px; gap: 2px;
+  }}
+  .seg-btn {{
+    background: transparent; color: var(--muted); border: 0; border-radius: 5px;
+    padding: 3px 8px; font-size: 11.5px; font-weight: 600; cursor: pointer; font-family: inherit;
+    transition: all .12s ease;
+  }}
+  .seg-btn:hover {{ color: var(--text); }}
+  .seg-btn.active {{ background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px rgba(0,180,216,0.35); }}
+  .trend-box {{
+    margin-top: 8px; padding: 9px 11px; border-radius: 8px;
+    background: var(--rail); border: 1px solid var(--border); font-size: 12px;
+  }}
+  .trend-head {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }}
+  .trend-kpis {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-top: 8px; }}
+  .trend-kv {{ background: rgba(11,15,23,0.65); border: 1px solid rgba(51,65,85,0.5); border-radius: 6px; padding: 5px 8px; }}
+  .trend-k {{ font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }}
+  .trend-v {{ font-family: "Fira Code", monospace; font-size: 12px; font-weight: 600; margin-top: 2px; }}
+  .day-strip {{ display: flex; gap: 5px; overflow-x: auto; margin-top: 8px; padding-bottom: 2px; scrollbar-width: thin; }}
+  .day-chip {{
+    flex: 1 0 64px; background: rgba(11,15,23,0.65); border: 1px solid rgba(51,65,85,0.45);
+    border-radius: 6px; padding: 4px 6px; text-align: center; font-size: 10.5px;
+  }}
+  .tr-up {{ color: #34D399; font-weight: 700; }}
+  .tr-flat {{ color: #94A3B8; font-weight: 500; }}
+  .tr-down {{ color: #FB7185; font-weight: 700; }}
+  .live-hero-bar {{
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    background: linear-gradient(90deg, rgba(16,185,129,0.10), rgba(0,180,216,0.06) 55%, rgba(21,28,43,0.95));
+    border: 1px solid rgba(52,211,153,0.32); border-radius: 10px; padding: 12px 16px;
+  }}
+  .live-bento-3 {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }}
+  .live-split {{ display: grid; grid-template-columns: minmax(0, 1.62fr) minmax(430px, 520px); gap: 16px; align-items: start; }}
+  #liveInspectorWrap {{ position: sticky; top: 68px; }}
+  .cls-pill {{
+    display: inline-flex; align-items: center; gap: 5px; font-family: "Fira Code", monospace;
+    font-size: 11.5px; font-weight: 700; padding: 2px 7px; border-radius: 6px;
+  }}
+  .age-live {{ color: #34D399; font-weight: 700; }}
+  .age-fresh {{ color: #38BDF8; font-weight: 600; }}
+  .age-warm {{ color: #F59E0B; }}
+  .age-stale {{ color: #94A3B8; }}
+  .verdict-box {{
+    margin-top: 10px; padding: 10px 12px; border-radius: 8px;
+    background: rgba(0, 180, 216, 0.08); border: 1px solid rgba(0, 180, 216, 0.28);
+    font-size: 12px; line-height: 1.5;
+  }}
+  .live-mini-list {{ display: flex; flex-direction: column; gap: 7px; }}
+  .live-mini-item {{
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 8px; border-radius: 6px; background: var(--rail); border: 1px solid var(--border);
+    font-size: 12px; cursor: pointer; transition: border-color .14s ease, background .14s ease;
+  }}
+  .live-mini-item:hover {{ border-color: var(--accent); background: var(--card-alt); }}
+  .paste-modal-backdrop {{
+    position: fixed; inset: 0; background: rgba(6, 9, 15, 0.78); backdrop-filter: blur(4px);
+    display: none; place-items: center; z-index: 80; padding: 16px;
+  }}
+  .paste-modal-backdrop.open {{ display: grid; }}
+  .paste-modal {{
+    width: 100%; max-width: 560px; background: var(--card); border: 1px solid var(--border-strong);
+    border-radius: 12px; padding: 16px 18px; box-shadow: 0 20px 50px rgba(0,0,0,0.65);
+  }}
   @media (prefers-reduced-motion: reduce) {{
     *, *::before, *::after {{ animation: none !important; transition: none !important; }}
   }}
   @media (max-width: 1240px) {{
-    .workspace-split {{ grid-template-columns: 1fr; }}
-    #inspectorSection {{ position: static; }}
+    .workspace-split, .live-split {{ grid-template-columns: 1fr; }}
+    #inspectorSection, #liveInspectorWrap {{ position: static; }}
   }}
   @media (max-width: 980px) {{
     .shell {{ grid-template-columns: 1fr; }}
@@ -1089,6 +1229,10 @@ def render_dashboard_html(data: dict) -> str:
       <button class="nav-btn" data-view="signals">
         <span class="nav-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> Сигналы и рейтинг</span>
         <span class="nav-count" style="color:var(--pos);">{action_signals}</span>
+      </button>
+      <button class="nav-btn" data-view="live_scan">
+        <span class="nav-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#34D399" stroke-width="2"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg> Игровой скан (LIVE)</span>
+        <span class="nav-count" id="navLiveScanCount" style="color:#34D399; border:1px solid rgba(52,211,153,0.35);">0</span>
       </button>
       <button class="nav-btn" data-view="transmutes">
         <span class="nav-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg> Трансмутации (КД)</span>
@@ -1132,7 +1276,7 @@ def render_dashboard_html(data: dict) -> str:
     </header>
 
     <main class="content">
-      <section class="kpi-grid">
+      <section class="kpi-grid" id="hourlyKpiGrid">
         <div class="card"><div class="card-label">Рыночный охват</div><div class="card-val">{len(data['items'])}</div><div class="card-sub">Активных позиций на АХ</div></div>
         <div class="card"><div class="card-label">Ликвидных сигналов</div><div class="card-val" style="color:var(--accent)">{action_signals}</div><div class="card-sub">КРАФТИТЬ / СКУПКА / ВЫГОДНО</div></div>
         <div class="card"><div class="card-label">Прибыльных крафтов</div><div class="card-val pos">{profitable_crafts}</div><div class="card-sub">После вычета комиссии 5%</div></div>
@@ -1207,6 +1351,7 @@ def render_dashboard_html(data: dict) -> str:
               <th class="sortable" data-sort="liquidity">Ликвид.</th>
               <th class="sortable num" data-sort="current_min">Мин. АХ</th>
               <th class="sortable num" data-sort="p25">P25</th>
+              <th class="sortable num" data-sort="trend_pct" title="Средняя динамика цены за последние дни (медиана последних 24ч против базы предыдущих дней)">Тренд</th>
               <th class="sortable num" data-sort="craft_cost">Крафт</th>
               <th class="sortable num" data-sort="craft_profit">Профит (-5%)</th>
               <th class="sortable num" data-sort="roi">ROI %</th>
@@ -1226,12 +1371,38 @@ def render_dashboard_html(data: dict) -> str:
         <div class="section-head"><h2 class="section-title">Динамика цен и инспектор</h2><span class="meta">Кликните по строке слева</span></div>
         <div class="inspector-grid">
           <div class="card" style="position:relative;">
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:7px;">
               <div id="chartTitle" style="font-weight:600; font-size:13.5px;">Выберите предмет</div>
-              <div id="chartLegend" style="display:flex; gap:10px; flex-wrap:wrap; font-size:11.5px; color:var(--muted);"></div>
+              <div class="chart-toolbar" style="margin:0; padding:0; border:0;">
+                <div class="seg-group" id="chartRangeGroup" title="Период отображения">
+                  <button class="seg-btn" data-crange="24">24ч</button>
+                  <button class="seg-btn" data-crange="72">3д</button>
+                  <button class="seg-btn" data-crange="168">7д</button>
+                  <button class="seg-btn active" data-crange="0">Все</button>
+                </div>
+                <div class="seg-group" id="chartModeGroup" title="Детализация графика">
+                  <button class="seg-btn active" data-cmode="auto">Линии + Тренд</button>
+                  <button class="seg-btn" data-cmode="daily">По дням</button>
+                </div>
+                <button class="seg-btn active" id="chartClipBtn" style="background:var(--rail); border:1px solid var(--border); padding:4px 8px;" title="Скрывать одиночные ценовые прострелы, чтобы рабочий коридор цен читался крупно">✂ Без выбросов</button>
+              </div>
             </div>
+            <div id="chartLegend" style="display:flex; gap:10px; flex-wrap:wrap; font-size:11.5px; color:var(--muted); margin-bottom:8px;"></div>
             <svg id="dynSvg" viewBox="0 0 520 265" style="width:100%; height:265px; display:block; overflow:visible;"></svg>
-            <div id="chartTooltip" style="position:absolute; display:none; pointer-events:none; background:rgba(13,17,28,0.96); border:1px solid var(--border-strong); border-radius:8px; padding:8px 11px; font-size:11.5px; box-shadow:0 10px 24px rgba(0,0,0,0.5); z-index:20; min-width:170px;"></div>
+            <div id="chartTooltip" style="position:absolute; display:none; pointer-events:none; background:rgba(13,17,28,0.96); border:1px solid var(--border-strong); border-radius:8px; padding:8px 11px; font-size:11.5px; box-shadow:0 10px 24px rgba(0,0,0,0.55); z-index:20; min-width:195px;"></div>
+
+            <div class="trend-box" id="chartTrendBox" style="display:none;">
+              <div class="trend-head">
+                <div id="trendVerdictBadge">—</div>
+                <div id="trendPricePos" class="meta">—</div>
+              </div>
+              <div class="trend-kpis">
+                <div class="trend-kv"><div class="trend-k" id="tkRecentLbl">Ср. 24ч vs База</div><div class="trend-v" id="tvRecentVsPrior">—</div></div>
+                <div class="trend-kv"><div class="trend-k">Скорость тренда</div><div class="trend-v" id="tvSlopeDay">—</div></div>
+                <div class="trend-kv"><div class="trend-k">Коридор P10–P90</div><div class="trend-v" id="tvCorridor">—</div></div>
+              </div>
+              <div class="day-strip" id="trendDayStrip"></div>
+            </div>
           </div>
           <div class="card" id="inspectorDetail">
             <div class="card-label">Карточка предмета</div>
@@ -1249,6 +1420,137 @@ def render_dashboard_html(data: dict) -> str:
         </div>
       </section>
       </div>
+
+      <section id="liveScanSection" class="hidden" style="display:flex; flex-direction:column; gap:14px;">
+        <div class="live-hero-bar">
+          <div>
+            <div style="display:flex; align-items:center; gap:9px; flex-wrap:wrap;">
+              <span class="live-dot" style="background:#34D399; box-shadow:0 0 10px #34D399;"></span>
+              <h2 class="section-title" style="font-size:15.5px;">Детальная аналитика игрового скана (ForeverSniper · Микроструктура АХ)</h2>
+              <span class="badge sig-craft" id="liveSourceBadge">ОЖИДАНИЕ ДАННЫХ</span>
+            </div>
+            <div class="meta" id="liveHeroSub" style="margin-top:4px;">
+              Прямые замеры из игры (не из часового Blizzard API): живой 1-й лот p1/q1, опорный пол p2, стены +5%/+10%/+15%, цена ресета, реальный выкуп vDrain/ч, просадки снайпера и продажи с почты.
+            </div>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <button class="btn" id="liveRefreshCloudBtn" style="border-color:rgba(52,211,153,0.45); color:#34D399;">↻ Обновить с облака</button>
+            <button class="btn" id="livePasteBtn" title="Вставить скопированный из игры пакет GB_LIVE_V2:... или JSON">📋 Вставить GB_LIVE_V2</button>
+            <label class="btn" style="display:inline-flex; align-items:center; margin:0;" title="Загрузить локальный файл live_telemetry.json">
+              📂 Загрузить JSON
+              <input type="file" id="liveFileInput" accept=".json,application/json" style="display:none;" />
+            </label>
+            <button class="btn" id="liveExportSniperBtn" title="Экспортировать топ-позиции игрового скана в лимиты снайпера">Экспорт в снайпер</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="liveKpiGrid">
+          <div class="card"><div class="card-label">Отсканировано в игре</div><div class="card-val" id="lkTotal" style="color:#34D399;">0</div><div class="card-sub" id="lkTotalSub">Ожидание телеметрии</div></div>
+          <div class="card"><div class="card-label">Свежесть радара</div><div class="card-val" id="lkFresh" style="color:var(--accent);">0</div><div class="card-sub" id="lkFreshSub">Младше 15 минут</div></div>
+          <div class="card"><div class="card-label">Живой оборот ниш</div><div class="card-val pos" id="lkTurnover">—</div><div class="card-sub" id="lkTurnoverSub">По реальному выкупу vDrain/ч</div></div>
+          <div class="card"><div class="card-label">Спреды и дискаунт</div><div class="card-val" id="lkSpreads" style="color:#38BDF8;">0</div><div class="card-sub" id="lkSpreadsSub">p1 ниже пола p2 или часового API</div></div>
+          <div class="card"><div class="card-label">Снайпер и просадки</div><div class="card-val" id="lkDips" style="color:var(--warn);">0</div><div class="card-sub" id="lkDipsSub">Зафиксировано просадок цены</div></div>
+          <div class="card"><div class="card-label">Почта и LIVE-крафт</div><div class="card-val" id="lkSalesCraft" style="color:#C084FC;">—</div><div class="card-sub" id="lkSalesCraftSub">Подтв. сделки / топ LIVE-маржа</div></div>
+        </div>
+
+        <div class="live-bento-3">
+          <div class="card">
+            <div class="section-head" style="margin-bottom:8px;">
+              <span class="card-label" style="color:#34D399;">🔥 Лидеры реального выкупа (vDrain · з/ч)</span>
+              <span class="meta">Анти-репост фильтр</span>
+            </div>
+            <div id="liveTopDrainBox" class="live-mini-list"><div class="meta">Нет данных</div></div>
+          </div>
+          <div class="card">
+            <div class="section-head" style="margin-bottom:8px;">
+              <span class="card-label" style="color:#38BDF8;">🪤 Расхождения с часовым API и приманки (p1 vs p2)</span>
+              <span class="meta">Флип / арбитраж</span>
+            </div>
+            <div id="liveTopAnomaliesBox" class="live-mini-list"><div class="meta">Нет данных</div></div>
+          </div>
+          <div class="card">
+            <div class="section-head" style="margin-bottom:8px;">
+              <span class="card-label" style="color:#FBBF24;">🎯 Снайпер-просадки и подтверждённая почта</span>
+              <span class="meta">Win Rate & сделки</span>
+            </div>
+            <div id="liveTopSniperMailBox" class="live-mini-list"><div class="meta">Нет данных</div></div>
+          </div>
+        </div>
+
+        <div class="live-split">
+          <section>
+            <div class="section-head">
+              <h2 class="section-title">Реестр внутриигровых сканов (Стакан · Выкуп · Стены · Снайпер)</h2>
+              <span id="liveCountInfo" class="meta">Показано 0 из 0</span>
+            </div>
+            <div class="controls" style="margin-bottom:10px;" id="liveFilterBar">
+              <button class="btn active" data-lfilter="all">Все сканы</button>
+              <button class="btn" data-lfilter="fresh">⚡ Свежие (&lt; 15м)</button>
+              <button class="btn" data-lfilter="drain">🔥 Спрос (vDrain ≥ 20/ч)</button>
+              <button class="btn" data-lfilter="spread">🪤 Приманки и дисконт к API</button>
+              <button class="btn" data-lfilter="sniper">🎯 Просадки / Снайпер</button>
+              <button class="btn" data-lfilter="craft">⚒ LIVE Крафт</button>
+              <button class="btn" data-lfilter="fav">★ Избранное</button>
+            </div>
+            <div class="table-wrap" style="max-height:740px;">
+              <table id="liveScanTable">
+                <thead>
+                  <tr>
+                    <th>★</th>
+                    <th class="live-sortable" data-lsort="name_ru">Предмет</th>
+                    <th class="live-sortable num" data-lsort="ageSec">Свежесть</th>
+                    <th class="live-sortable num" data-lsort="p1">Мин. p1 (1-й лот)</th>
+                    <th class="live-sortable num" data-lsort="spreadPct">Пол p2 / Спред</th>
+                    <th class="live-sortable num" data-lsort="apiDeltaPct">Δ к час. API</th>
+                    <th class="live-sortable num" data-lsort="vDrain">Выкуп/ч</th>
+                    <th class="live-sortable num" data-lsort="turnoverCopper">Оборот/ч</th>
+                    <th class="live-sortable num" data-lsort="cls">CLS</th>
+                    <th class="live-sortable num" data-lsort="wallQty">Стена +5% / Всего</th>
+                    <th class="live-sortable num" data-lsort="resetCost15">Ресет +15%</th>
+                    <th class="live-sortable num" data-lsort="dipsTotal">Просадки / WR</th>
+                    <th class="live-sortable num" data-lsort="liveCraftProfit">LIVE Крафт</th>
+                  </tr>
+                </thead>
+                <tbody id="liveScanBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <aside id="liveInspectorWrap">
+            <div class="section-head">
+              <h2 class="section-title">Инспектор стакана и микроструктуры</h2>
+              <span class="meta" id="liveInspConfidenceBadge">Клик по строке</span>
+            </div>
+            <div class="card" id="liveInspectorCard">
+              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
+                <div id="liveInspTitle" style="font-size:16px; font-weight:700;">Выберите позицию слева</div>
+                <button class="btn" id="liveOpenHistoryBtn" style="padding:4px 9px; font-size:11.5px; display:none;">График 24ч →</button>
+              </div>
+              <div id="liveInspMeta" class="meta" style="margin-top:4px;">—</div>
+
+              <div style="margin-top:12px; background:var(--rail); border:1px solid var(--border); border-radius:8px; padding:10px 12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                  <span class="card-label">Эшелоны стакана (Стены предложения и якоря цен)</span>
+                  <span class="mono meta" id="liveDepthSummary">—</span>
+                </div>
+                <svg id="liveDepthSvg" viewBox="0 0 460 182" style="width:100%; height:182px; display:block;"></svg>
+              </div>
+
+              <div class="insp-metrics" id="liveInspMetricsGrid">
+                <div class="insp-kv"><div class="insp-k">1-й лот (p1 × q1)</div><div class="insp-v" id="liP1">—</div></div>
+                <div class="insp-kv"><div class="insp-k">Опорный пол (p2)</div><div class="insp-v" id="liP2">—</div></div>
+                <div class="insp-kv"><div class="insp-k">Выкуп (vDrain) и оборот</div><div class="insp-v pos" id="liDrain">—</div></div>
+                <div class="insp-kv"><div class="insp-k">Разбор стены +5% (TTC)</div><div class="insp-v" id="liTTC">—</div></div>
+                <div class="insp-kv"><div class="insp-k">Бюджет ресета +15%</div><div class="insp-v" id="liReset">—</div></div>
+                <div class="insp-kv"><div class="insp-k">Снайпер и просадки</div><div class="insp-v" id="liSniper">—</div></div>
+              </div>
+
+              <div id="liveInspCraftMail" style="display:none; margin-top:10px; padding:9px 11px; border-radius:8px; background:var(--rail); border:1px solid var(--border); font-size:12px; line-height:1.55;"></div>
+              <div class="verdict-box" id="liveInspVerdict">Кликните по любому отсканированному товару, чтобы увидеть раскладку стакана, время выкупа стены и торговую рекомендацию.</div>
+            </div>
+          </aside>
+        </div>
+      </section>
 
       <section id="transmutesSection">
         <div class="section-head"><h2 class="section-title">Трансмутации Алхимии (КД и окупаемость рецептов)</h2><span class="meta">Комиссия АХ 5%</span></div>
@@ -1271,8 +1573,26 @@ def render_dashboard_html(data: dict) -> str:
 
 <div id="itemTooltip"></div>
 <div id="toast"></div>
+<div class="paste-modal-backdrop" id="pasteModalBackdrop">
+  <div class="paste-modal">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <div style="font-weight:700; font-size:14.5px;">Импорт живой телеметрии из игры</div>
+      <button class="btn" id="pasteModalCloseBtn" style="padding:3px 8px;">✕</button>
+    </div>
+    <div class="meta" style="margin-bottom:8px;">
+      Скопируйте телеметрию в аддоне <b>ForeverSniper</b> (<span class="mono">Ctrl+C</span>) и вставьте строку <span class="mono">GB_LIVE_V2:...</span> или содержимое <span class="mono">live_telemetry.json</span> ниже:
+    </div>
+    <textarea id="pasteModalInput" rows="6" placeholder="GB_LIVE_V2:{{&quot;version&quot;:2,&quot;source&quot;:&quot;ForeverSniper&quot;,...}}" style="width:100%; background:var(--rail); color:var(--text); border:1px solid var(--border-strong); border-radius:8px; padding:10px; font-family:'Fira Code',monospace; font-size:12px; resize:vertical;"></textarea>
+    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:10px;">
+      <button class="btn" id="pasteModalCancelBtn">Отмена</button>
+      <button class="btn active" id="pasteModalApplyBtn" style="border-color:#34D399; color:#34D399;">Применить телеметрию</button>
+    </div>
+  </div>
+</div>
 <script>
 const ITEMS = {items_json};
+const EXTRA_CATALOG = {extra_catalog_json};
+const INITIAL_LIVE_TELEMETRY = {initial_live_json};
 const HISTORY = {history_json};
 let currentView = "overview";
 let currentQuery = "";
@@ -1356,9 +1676,221 @@ function smoothPath(points) {{
   return d;
 }}
 
+let chartRangeHours = 0;
+let chartDisplayMode = "auto";
+let chartClipOutliers = true;
+
+function fmtTrendCell(pct, dir) {{
+  if (pct === null || pct === undefined || !Number.isFinite(pct)) return `<span class="meta">—</span>`;
+  const sign = pct > 0 ? "+" : "";
+  if (pct >= 2.5 || dir === "РАСТЁТ") return `<span class="tr-up" title="Средняя цена растёт за последние дни">▲ ${{sign}}${{pct.toFixed(1)}}%</span>`;
+  if (pct <= -2.5 || dir === "ПАДАЕТ") return `<span class="tr-down" title="Средняя цена падает за последние дни">▼ ${{pct.toFixed(1)}}%</span>`;
+  return `<span class="tr-flat" title="Цена стоит на месте (флэт)">➖ ${{sign}}${{pct.toFixed(1)}}%</span>`;
+}}
+
+function parseSnapMs(tsStr) {{
+  if (!tsStr || typeof tsStr !== "string") return 0;
+  const iso = tsStr.slice(0, 16).replace(" ", "T") + ":00Z";
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? t : 0;
+}}
+
+function arrQuantile(sorted, q) {{
+  if (!sorted.length) return 0;
+  const pos = (sorted.length - 1) * q;
+  const base = Math.floor(pos);
+  const rest = pos - base;
+  if (sorted[base + 1] !== undefined) return Math.round(sorted[base] + rest * (sorted[base + 1] - sorted[base]));
+  return sorted[base];
+}}
+
+function arrMedian(vals) {{
+  if (!vals.length) return 0;
+  const s = [...vals].sort((a, b) => a - b);
+  return arrQuantile(s, 0.5);
+}}
+
+function computeDynamicsStats(pts, livePrice) {{
+  if (!pts || pts.length < 2) return null;
+  const parsed = pts.map(p => ({{
+    ts: p[0],
+    ms: parseSnapMs(p[0]),
+    min: Number(p[1]) || 0,
+    p25: Number(p[2]) || Number(p[1]) || 0,
+    med: Number(p[3]) || Number(p[1]) || 0,
+    avail: Number(p[4]) || 0
+  }})).filter(x => x.min > 0);
+  if (parsed.length < 2) return null;
+
+  const sortedMins = parsed.map(x => x.min).sort((a, b) => a - b);
+  const rawMin = sortedMins[0];
+  const rawMax = sortedMins[sortedMins.length - 1];
+  const p05 = arrQuantile(sortedMins, 0.05);
+  const p10 = arrQuantile(sortedMins, 0.10);
+  const p50 = arrQuantile(sortedMins, 0.50);
+  const p90 = arrQuantile(sortedMins, 0.90);
+  const p95 = arrQuantile(sortedMins, 0.95);
+
+  const tStart = parsed[0].ms || 0;
+  const tEnd = parsed[parsed.length - 1].ms || (tStart + parsed.length * 3600000);
+  const spanHours = Math.max(1, (tEnd - tStart) / 3600000);
+  const spanDays = Math.max(1 / 24, spanHours / 24);
+
+  // Period comparison: last 24h vs older baseline (or last 1/3 vs first 2/3 on short windows)
+  let recentVals = [], priorVals = [], periodLbl = "Ср. 24ч vs База";
+  if (spanHours >= 36 && tEnd > 0) {{
+    const cutMs = tEnd - 24 * 3600000;
+    recentVals = parsed.filter(x => x.ms >= cutMs).map(x => x.min);
+    priorVals = parsed.filter(x => x.ms < cutMs).map(x => x.min);
+    periodLbl = "Ср. 24ч vs Дни ранее";
+  }}
+  if (recentVals.length < 2 || priorVals.length < 2) {{
+    const cutIdx = Math.max(1, Math.floor((parsed.length * 2) / 3));
+    priorVals = parsed.slice(0, cutIdx).map(x => x.min);
+    recentVals = parsed.slice(cutIdx).map(x => x.min);
+    periodLbl = spanHours <= 30 ? "Конец vs Начало 24ч" : "Свежие vs База";
+  }}
+  const medPrior = arrMedian(priorVals);
+  const medRecent = arrMedian(recentVals);
+  const periodPct = medPrior > 0 ? ((medRecent - medPrior) / medPrior) * 100 : 0;
+
+  // OLS Linear Regression on winsorized [p05..p95] min prices over days
+  const wVals = parsed.map(x => Math.max(p05, Math.min(p95, x.min)));
+  const xs = parsed.map((x, idx) => tEnd > tStart ? (x.ms - tStart) / 86400000 : (idx / Math.max(1, parsed.length - 1)) * spanDays);
+  const n = xs.length;
+  const meanX = xs.reduce((a, b) => a + b, 0) / n;
+  const meanY = wVals.reduce((a, b) => a + b, 0) / n;
+  let num = 0, den = 0;
+  for (let i = 0; i < n; i++) {{
+    const dx = xs[i] - meanX;
+    num += dx * (wVals[i] - meanY);
+    den += dx * dx;
+  }}
+  const slopePerDay = den > 1e-9 ? (num / den) : 0;
+  const regIntercept = meanY - slopePerDay * meanX;
+  const regStart = regIntercept;
+  const regEnd = regIntercept + slopePerDay * (xs[n - 1] || spanDays);
+  const regPct = meanY > 0 ? ((regEnd - regStart) / meanY) * 100 : 0;
+
+  const effPct = parsed.length >= 6 ? (periodPct * 0.55 + regPct * 0.45) : periodPct;
+
+  let verdict = "СТОИТ НА МЕСТЕ", icon = "➖", col = "#94A3B8", bg = "rgba(148,163,184,0.14)", brd = "rgba(148,163,184,0.32)";
+  if (effPct >= 8.0) {{
+    verdict = "БЫСТРО РАСТЁТ"; icon = "🚀"; col = "#34D399"; bg = "rgba(16,185,129,0.16)"; brd = "rgba(52,211,153,0.42)";
+  }} else if (effPct >= 2.5) {{
+    verdict = "РАСТЁТ"; icon = "📈"; col = "#34D399"; bg = "rgba(42,184,111,0.14)"; brd = "rgba(42,184,111,0.38)";
+  }} else if (effPct <= -8.0) {{
+    verdict = "СИЛЬНО ПАДАЕТ"; icon = "🔻"; col = "#FB7185"; bg = "rgba(244,63,94,0.16)"; brd = "rgba(244,63,94,0.40)";
+  }} else if (effPct <= -2.5) {{
+    verdict = "ПАДАЕТ"; icon = "📉"; col = "#FBBF24"; bg = "rgba(245,158,11,0.14)"; brd = "rgba(245,158,11,0.38)";
+  }}
+
+  const refNowPrice = (livePrice && livePrice > 0) ? livePrice : parsed[parsed.length - 1].min;
+  const vsMedPct = p50 > 0 ? ((refNowPrice - p50) / p50) * 100 : 0;
+
+  // Daily aggregation for Daily Strip & Daily Candles mode
+  const dayMap = new Map();
+  for (const pt of parsed) {{
+    const dk = pt.ts.slice(0, 10);
+    if (!dayMap.has(dk)) dayMap.set(dk, []);
+    dayMap.get(dk).push(pt);
+  }}
+  const days = [];
+  let prevDayMed = null;
+  for (const [dk, arr] of dayMap.entries()) {{
+    const dMins = arr.map(a => a.min).sort((a, b) => a - b);
+    const dP25s = arr.map(a => a.p25).sort((a, b) => a - b);
+    const dMeds = arr.map(a => a.med).sort((a, b) => a - b);
+    const dMedMin = arrQuantile(dMins, 0.5);
+    const dLow = arrQuantile(dMins, 0.1);
+    const dHigh = arrQuantile(dMins, 0.9);
+    const dRawLow = dMins[0];
+    const dRawHigh = dMins[dMins.length - 1];
+    const dAvail = Math.round(arr.reduce((s, a) => s + a.avail, 0) / arr.length);
+    const dayDelta = prevDayMed && prevDayMed > 0 ? ((dMedMin - prevDayMed) / prevDayMed) * 100 : null;
+    prevDayMed = dMedMin;
+    days.push({{
+      dateKey: dk,
+      label: dk.slice(8, 10) + "." + dk.slice(5, 7),
+      medMin: dMedMin,
+      medP25: arrQuantile(dP25s, 0.5),
+      medMed: arrQuantile(dMeds, 0.5),
+      low: dLow,
+      high: dHigh,
+      rawLow: dRawLow,
+      rawHigh: dRawHigh,
+      avail: dAvail,
+      count: arr.length,
+      dayDelta
+    }});
+  }}
+
+  // Supply trend
+  const recAvail = Math.round(parsed.slice(-Math.min(24, Math.ceil(parsed.length / 3))).reduce((s, a) => s + a.avail, 0) / Math.min(24, Math.ceil(parsed.length / 3)));
+  const avgAvailAll = Math.round(parsed.reduce((s, a) => s + a.avail, 0) / parsed.length);
+
+  return {{
+    parsed, rawMin, rawMax, p05, p10, p50, p90, p95,
+    spanHours, spanDays, periodLbl, medPrior, medRecent, periodPct,
+    slopePerDay, regStart, regEnd, regPct, effPct,
+    verdict, icon, col, bg, brd, vsMedPct, refNowPrice,
+    days, recAvail, avgAvailAll
+  }};
+}}
+
+function bucketizeSnapshots(parsedPts, targetBuckets) {{
+  if (parsedPts.length <= targetBuckets) {{
+    return parsedPts.map(p => ({{
+      ts: p.ts,
+      ms: p.ms,
+      min: p.min,
+      p25: p.p25,
+      med: p.med,
+      avail: p.avail,
+      low: p.min,
+      high: p.min,
+      count: 1
+    }}));
+  }}
+  const out = [];
+  const step = parsedPts.length / targetBuckets;
+  for (let b = 0; b < targetBuckets; b++) {{
+    const sIdx = Math.floor(b * step);
+    const eIdx = Math.max(sIdx + 1, Math.floor((b + 1) * step));
+    const slice = parsedPts.slice(sIdx, eIdx);
+    if (!slice.length) continue;
+    const mins = slice.map(x => x.min).sort((a, c) => a - c);
+    const p25s = slice.map(x => x.p25).sort((a, c) => a - c);
+    const meds = slice.map(x => x.med).sort((a, c) => a - c);
+    const mid = slice[Math.floor(slice.length / 2)];
+    out.push({{
+      ts: slice[slice.length - 1].ts,
+      tsRange: slice.length > 1 ? `${{slice[0].ts.slice(8,10)}}.${{slice[0].ts.slice(5,7)}} ${{slice[0].ts.slice(11,16)}} – ${{slice[slice.length - 1].ts.slice(11,16)}}` : mid.ts,
+      ms: mid.ms,
+      min: arrQuantile(mins, 0.5),
+      p25: arrQuantile(p25s, 0.5),
+      med: arrQuantile(meds, 0.5),
+      avail: Math.round(slice.reduce((acc, x) => acc + x.avail, 0) / slice.length),
+      low: mins[0],
+      high: mins[mins.length - 1],
+      count: slice.length
+    }});
+  }}
+  return out;
+}}
+
+function computeCenteredSMA(vals, halfWin) {{
+  return vals.map((_, i) => {{
+    const a = Math.max(0, i - halfWin);
+    const b = Math.min(vals.length - 1, i + halfWin);
+    let sum = 0;
+    for (let k = a; k <= b; k++) sum += vals[k];
+    return sum / (b - a + 1);
+  }});
+}}
+
 function drawDynamicsChart(item) {{
-  const pts = HISTORY[String(item.item_id)] || [];
-  document.getElementById("chartTitle").textContent = `${{item.name_ru}} (#${{item.item_id}}) · Снимков: ${{pts.length}}`;
+  const allPts = HISTORY[String(item.item_id)] || [];
   const qCls = item.quality ? `q-${{item.quality}}` : "";
   const iconHtml = item.icon ? `<img src="${{item.icon}}" style="width:24px;height:24px;border-radius:4px;border:1px solid #475569;vertical-align:middle;" />` : "";
   document.getElementById("inspName").innerHTML = `<span style="display:inline-flex;align-items:center;gap:8px;">${{iconHtml}}<span class="${{qCls}}">${{item.name_ru}}</span></span>`;
@@ -1418,47 +1950,106 @@ function drawDynamicsChart(item) {{
   }}
 
   window._activeInspectorItem = item;
+
+  // Filter points by selected timeframe (24h / 72h / 168h / All)
+  let pts = allPts;
+  if (chartRangeHours > 0 && allPts.length > 2) {{
+    const endMs = parseSnapMs(allPts[allPts.length - 1][0]);
+    if (endMs > 0) {{
+      const minMs = endMs - chartRangeHours * 3600000;
+      const sliced = allPts.filter(p => parseSnapMs(p[0]) >= minMs);
+      if (sliced.length >= 2) pts = sliced;
+    }}
+  }}
+
+  document.getElementById("chartTitle").textContent =
+    `${{item.name_ru}} (#${{item.item_id}}) · Снимков: ${{pts.length}}${{pts.length < allPts.length ? ' / ' + allPts.length : ''}}`;
+
   const legend = document.getElementById("chartLegend");
   const last = pts[pts.length - 1];
   const liveParts = [];
   if (item._live) {{
     if (item._live.p1 > 0) liveParts.push(`<span style="color:#34D399;">● LIVE: <b class="mono">${{fmtCoinsHtml(item._live.p1)}}</b></span>`);
     if (item._live.vDrain > 0) liveParts.push(`<span style="color:#34D399;">Выкуп/ч: <b class="mono">${{item._live.vDrain}}</b></span>`);
-    if (item._live.dips > 0) liveParts.push(`<span style="color:#FBBF24;">Просадки: <b class="mono">${{item._live.dips}}</b></span>`);
-    if (item._live.winRate != null) liveParts.push(`<span style="color:#38BDF8;">WR: <b class="mono">${{item._live.winRate}}%</b></span>`);
   }}
   if (item._sale && item._sale.avgSellNet > 0) {{
-    liveParts.push(`<span style="color:#A78BFA;">Почта (чист.): <b class="mono">${{fmtCoinsHtml(item._sale.avgSellNet)}}</b> (×${{item._sale.qty}})</span>`);
+    liveParts.push(`<span style="color:#A78BFA;">Почта: <b class="mono">${{fmtCoinsHtml(item._sale.avgSellNet)}}</b></span>`);
   }}
   const liveHtml = liveParts.length
-    ? `<span style="margin-left:8px;padding-left:8px;border-left:1px solid rgba(52,211,153,.35);display:inline-flex;gap:10px;flex-wrap:wrap;">${{liveParts.join("")}}</span>`
+    ? `<span style="margin-left:6px;padding-left:8px;border-left:1px solid rgba(52,211,153,.35);display:inline-flex;gap:8px;flex-wrap:wrap;">${{liveParts.join("")}}</span>`
     : "";
   legend.innerHTML = (last ? `
-    <span><span style="color:#00B4D8;">●</span> Мин: <b class="mono" style="color:var(--text);">${{fmtCoinsHtml(last[1])}}</b></span>
-    <span><span style="color:#2AB86F;">●</span> P25: <b class="mono" style="color:var(--text);">${{fmtCoinsHtml(last[2])}}</b></span>
-    <span><span style="color:#8B5CF6;">●</span> Мед: <b class="mono" style="color:var(--text);">${{fmtCoinsHtml(last[3])}}</b></span>
+    <span><span style="color:#00B4D8;">━</span> Мин: <b class="mono" style="color:var(--text);">${{fmtCoinsHtml(last[1])}}</b></span>
+    <span><span style="color:#FBBF24;">╌</span> Тренд/SMA</span>
+    <span><span style="color:#2AB86F;">╌</span> P25: <b class="mono" style="color:var(--text);">${{fmtCoinsHtml(last[2])}}</b></span>
+    <span><span style="color:#8B5CF6;">━</span> Мед: <b class="mono" style="color:var(--text);">${{fmtCoinsHtml(last[3])}}</b></span>
     <span><span style="color:#38BDF8;">▮</span> Ост: <b class="mono" style="color:var(--text);">${{last[4]}}</b></span>
   ` : "") + liveHtml;
 
   const svg = document.getElementById("dynSvg");
   const tooltip = document.getElementById("chartTooltip");
+  const trendBox = document.getElementById("chartTrendBox");
   tooltip.style.display = "none";
 
   if (!pts.length) {{
     svg.innerHTML = `<text x="20" y="120" fill="#94A3B8" font-size="13">Нет истории снимков для этого предмета</text>`;
+    if (trendBox) trendBox.style.display = "none";
     return;
   }}
 
-  const prices = pts.flatMap(p => [p[1], p[2], p[3]]);
-  if (item._live && item._live.p1 > 0) prices.push(item._live.p1);
-  const rawMin = Math.min(...prices), rawMax = Math.max(...prices);
-  const padP = Math.max(1, Math.round((rawMax - rawMin) * 0.12));
-  const minP = Math.max(0, rawMin - padP), maxP = rawMax + padP;
-  const spanP = Math.max(1, maxP - minP);
-  const maxA = Math.max(1, ...pts.map(p => p[4]));
+  const stats = computeDynamicsStats(pts, item._live && item._live.p1 > 0 ? item._live.p1 : null);
 
-  const fmtAxisCopper = c => {{
-    if (c >= 100000 && spanP >= 50000) return `${{Math.round(c / 10000)}}g`;
+  // Render Multi-Day Trend Statistics Box
+  if (trendBox && stats) {{
+    trendBox.style.display = "block";
+    const signPct = stats.effPct > 0 ? "+" : "";
+    document.getElementById("trendVerdictBadge").innerHTML =
+      `<span class="badge" style="background:${{stats.bg}};color:${{stats.col}};border:1px solid ${{stats.brd}};font-size:11.5px;padding:3px 9px;">` +
+      `${{stats.icon}} ${{stats.verdict}} (${{signPct}}${{stats.effPct.toFixed(1)}}%)</span>`;
+
+    let posHint = "";
+    if (stats.vsMedPct <= -5) posHint = `<span style="color:#34D399;font-weight:600;">Ниже средней на ${{Math.abs(stats.vsMedPct).toFixed(1)}}% (выгодно брать)</span>`;
+    else if (stats.vsMedPct >= 6) posHint = `<span style="color:#FBBF24;font-weight:600;">Выше средней на +${{stats.vsMedPct.toFixed(1)}}% (пик / к продаже)</span>`;
+    else posHint = `Около медианы периода (${{stats.vsMedPct >= 0 ? '+' : ''}}${{stats.vsMedPct.toFixed(1)}}%)`;
+    document.getElementById("trendPricePos").innerHTML = posHint;
+
+    document.getElementById("tkRecentLbl").textContent = stats.periodLbl;
+    const pSign = stats.periodPct > 0 ? "+" : "";
+    const pCol = stats.periodPct >= 2.5 ? "#34D399" : stats.periodPct <= -2.5 ? "#FB7185" : "var(--text)";
+    document.getElementById("tvRecentVsPrior").innerHTML =
+      `${{fmtCoinsHtml(stats.medRecent)}} <span style="color:${{pCol}};font-size:11px;">(${{pSign}}${{stats.periodPct.toFixed(1)}}%)</span>`;
+
+    const slVal = Math.round(stats.slopePerDay);
+    const slCol = slVal > 0 ? "#34D399" : slVal < 0 ? "#FB7185" : "var(--muted)";
+    document.getElementById("tvSlopeDay").innerHTML = Math.abs(slVal) >= 5
+      ? `<span style="color:${{slCol}};">${{slVal > 0 ? '+' : ''}}${{fmtCoinsHtml(slVal)}}/д</span>`
+      : `<span class="meta">~0 / день (флэт)</span>`;
+
+    document.getElementById("tvCorridor").innerHTML =
+      `${{fmtCoinsHtml(stats.p10)}} – ${{fmtCoinsHtml(stats.p90)}}`;
+
+    const strip = document.getElementById("trendDayStrip");
+    if (stats.days.length >= 2) {{
+      strip.style.display = "flex";
+      strip.innerHTML = stats.days.slice(-7).map(d => {{
+        const dCls = d.dayDelta === null ? "meta" : (d.dayDelta >= 2 ? "tr-up" : d.dayDelta <= -2 ? "tr-down" : "tr-flat");
+        const dTxt = d.dayDelta === null ? "база" : `${{d.dayDelta > 0 ? '+' : ''}}${{d.dayDelta.toFixed(0)}}%`;
+        return `<div class="day-chip" title="${{d.dateKey}}: медиана ${{fmtCopper(d.medMin)}}, коридор ${{fmtCopper(d.rawLow)}} – ${{fmtCopper(d.rawHigh)}}, ср. ост. ${{d.avail}} шт. (${{d.count}} сн.)">` +
+          `<div class="mono" style="color:var(--muted);font-size:10px;">${{d.label}}</div>` +
+          `<div class="mono" style="font-weight:700;margin:2px 0;">${{fmtCoinsHtml(d.medMin)}}</div>` +
+          `<div class="mono ${{dCls}}" style="font-size:10px;">${{dTxt}}</div>` +
+        `</div>`;
+      }}).join("");
+    }} else {{
+      strip.style.display = "none";
+    }}
+  }} else if (trendBox) {{
+    trendBox.style.display = "none";
+  }}
+
+  const W = 438, H = 152, OX = 66, OY = 16;
+  const fmtAxisCopper = (c, spanRef) => {{
+    if (c >= 100000 && spanRef >= 50000) return `${{Math.round(c / 10000)}}g`;
     if (c >= 10000) {{
       const g = Math.floor(c / 10000);
       const s = Math.floor((c % 10000) / 100);
@@ -1467,128 +2058,301 @@ function drawDynamicsChart(item) {{
     return fmtCopper(c);
   }};
 
-  const W = 438, H = 152, OX = 66, OY = 16;
-  const xAt = i => pts.length === 1 ? OX + W / 2 : OX + (i * W) / (pts.length - 1);
-  const yAt = v => OY + H - ((v - minP) / spanP) * H;
+  const useDailyMode = chartDisplayMode === "daily" && stats && stats.days.length >= 2;
+  const plotSeries = useDailyMode
+    ? stats.days.map(d => ({{
+        ts: d.dateKey,
+        label: d.label,
+        min: d.medMin,
+        p25: d.medP25,
+        med: d.medMed,
+        avail: d.avail,
+        low: d.low,
+        high: d.high,
+        rawLow: d.rawLow,
+        rawHigh: d.rawHigh,
+        count: d.count,
+        dayDelta: d.dayDelta
+      }}))
+    : (stats ? bucketizeSnapshots(stats.parsed, 58) : pts.map(p => ({{
+        ts: p[0], min: p[1], p25: p[2], med: p[3], avail: p[4], low: p[1], high: p[1], count: 1
+      }})));
+
+  // Y-axis scaling with optional outlier spike clipping
+  const allBandPrices = plotSeries.flatMap(p => useDailyMode ? [p.low, p.high, p.med] : [p.min, p.p25, p.med]);
+  if (item._live && item._live.p1 > 0) allBandPrices.push(item._live.p1);
+  const sortedBand = [...allBandPrices].filter(v => v > 0).sort((a, b) => a - b);
+  const absMin = sortedBand[0] || 0;
+  const absMax = sortedBand[sortedBand.length - 1] || 100;
+  const bP04 = arrQuantile(sortedBand, 0.04);
+  const bP94 = arrQuantile(sortedBand, 0.94);
+
+  let clippedHigh = false, clippedLow = false;
+  let coreMin = absMin, coreMax = absMax;
+  if (chartClipOutliers && sortedBand.length >= 10) {{
+    if (absMax > bP94 * 1.24) {{ coreMax = Math.round(bP94 * 1.10); clippedHigh = true; }}
+    if (absMin < bP04 * 0.76) {{ coreMin = Math.round(bP04 * 0.90); clippedLow = true; }}
+  }}
+  const padP = Math.max(2, Math.round((coreMax - coreMin) * 0.12));
+  const minP = Math.max(0, coreMin - padP);
+  const maxP = Math.max(minP + 4, coreMax + padP);
+  const spanP = Math.max(1, maxP - minP);
+  const maxA = Math.max(1, ...plotSeries.map(p => p.avail || 0));
+
+  const xAt = i => plotSeries.length === 1 ? OX + W / 2 : OX + (i * W) / (plotSeries.length - 1);
+  const yAt = v => {{
+    const clamped = Math.max(minP, Math.min(maxP, v));
+    return OY + H - ((clamped - minP) / spanP) * H;
+  }};
 
   const gridLines = [0, 0.33, 0.66, 1].map(t => {{
     const val = Math.round(minP + t * spanP);
-    const y = yAt(val);
-    return `<line x1="${{OX}}" y1="${{y}}" x2="${{OX + W}}" y2="${{y}}" stroke="#1F283D" stroke-dasharray="3,4" />` +
-           `<text x="${{OX - 8}}" y="${{y + 4}}" fill="#CBD5E1" font-size="11.5" font-family="Fira Code, monospace" text-anchor="end">${{fmtAxisCopper(val)}}</text>`;
+    const y = OY + H - t * H;
+    return `<line x1="${{OX}}" y1="${{y.toFixed(1)}}" x2="${{OX + W}}" y2="${{y.toFixed(1)}}" stroke="#1F283D" stroke-dasharray="3,4" />` +
+           `<text x="${{OX - 8}}" y="${{(y + 4).toFixed(1)}}" fill="#CBD5E1" font-size="11" font-family="Fira Code, monospace" text-anchor="end">${{fmtAxisCopper(val, spanP)}}</text>`;
   }}).join("");
 
-  // Supply sub-chart (bottom band: y=184..232)
-  const sepLine = `<line x1="${{OX}}" y1="180" x2="${{OX + W}}" y2="180" stroke="#1F283D" />`;
-  const barW = Math.max(4, Math.min(20, Math.floor((W / Math.max(1, pts.length)) * 0.56)));
-  const availBars = pts.map((p, i) => {{
-    const bh = Math.max(4, Math.round((p[4] / maxA) * 34));
-    const x = xAt(i);
-    const lbl = barW >= 13
-      ? `<text x="${{x}}" y="${{221 - bh}}" fill="#64748B" font-size="9.5" font-family="Fira Code, monospace" text-anchor="middle">${{p[4]}}</text>`
-      : "";
-    return `<rect x="${{x - barW / 2}}" y="${{226 - bh}}" width="${{barW}}" height="${{bh}}" rx="2.5" fill="rgba(0,180,216,0.22)" stroke="rgba(0,180,216,0.45)" stroke-width="1" />` + lbl;
-  }}).join("");
-
-  const minPts = pts.map((p, i) => [xAt(i), yAt(p[1])]);
-  const p25Pts = pts.map((p, i) => [xAt(i), yAt(p[2])]);
-  const medPts = pts.map((p, i) => [xAt(i), yAt(p[3])]);
-  const linePath = arr => pts.length > 12
-    ? "M " + arr.map(pt => `${{pt[0].toFixed(1)}},${{pt[1].toFixed(1)}}`).join(" L ")
-    : smoothPath(arr);
-
-  // Shaded spread band between P25 and Median
-  const spreadPoly = [...medPts, ...[...p25Pts].reverse()].map(pt => `${{pt[0]}},${{pt[1]}}`).join(" ");
-  const spreadBand = `<polygon points="${{spreadPoly}}" fill="rgba(139,92,246,0.08)" />`;
-
-  const areaPath = linePath(minPts) + ` L ${{minPts[minPts.length - 1][0]}} ${{OY + H}} L ${{minPts[0][0]}} ${{OY + H}} Z`;
-  const defs = `<defs>
-    <linearGradient id="minGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#00B4D8" stop-opacity="0.32"/>
-      <stop offset="100%" stop-color="#00B4D8" stop-opacity="0.0"/>
-    </linearGradient>
-    <filter id="glow"><feGaussianBlur stdDeviation="2.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-  </defs>`;
-
-  const minPath = `<path d="${{linePath(minPts)}}" fill="none" stroke="#00B4D8" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" filter="url(#glow)" />`;
-  const p25Path = `<path d="${{linePath(p25Pts)}}" fill="none" stroke="#2AB86F" stroke-width="1.8" stroke-dasharray="5,3" stroke-linejoin="round" />`;
-  const medPath = `<path d="${{linePath(medPts)}}" fill="none" stroke="#8B5CF6" stroke-width="1.8" stroke-linejoin="round" />`;
-
-  const rSm = pts.length > 24 ? 2.2 : 3.2;
-  const rLg = pts.length > 24 ? 3.0 : 4.2;
-  const dots = pts.map((p, i) => `
-    <circle cx="${{xAt(i)}}" cy="${{yAt(p[3])}}" r="${{rSm}}" fill="#8B5CF6" />
-    <circle cx="${{xAt(i)}}" cy="${{yAt(p[2])}}" r="${{rSm}}" fill="#2AB86F" />
-    <circle cx="${{xAt(i)}}" cy="${{yAt(p[1])}}" r="${{rLg}}" fill="#00B4D8" stroke="#080B12" stroke-width="1.4" />
-  `).join("");
-
-  // Evenly spaced non-overlapping X-axis ticks (max 5 labels for crisp 520px chart)
-  const tickStep = Math.max(1, Math.ceil((pts.length - 1) / 4));
-  const tickIndices = [];
-  for (let i = 0; i < pts.length; i += tickStep) tickIndices.push(i);
-  if (tickIndices[tickIndices.length - 1] !== pts.length - 1) {{
-    if (pts.length - 1 - tickIndices[tickIndices.length - 1] < tickStep * 0.75 && tickIndices.length > 1) {{
-      tickIndices[tickIndices.length - 1] = pts.length - 1;
-    }} else {{
-      tickIndices.push(pts.length - 1);
+  // Vertical day separators on multi-day line chart
+  let dayDividers = "";
+  if (!useDailyMode && stats && stats.spanHours > 30) {{
+    let prevD = plotSeries[0]?.ts?.slice(0, 10) || "";
+    for (let i = 1; i < plotSeries.length; i++) {{
+      const curD = plotSeries[i].ts.slice(0, 10);
+      if (curD !== prevD) {{
+        prevD = curD;
+        const dx = xAt(i);
+        dayDividers += `<line x1="${{dx.toFixed(1)}}" y1="${{OY}}" x2="${{dx.toFixed(1)}}" y2="226" stroke="rgba(148,163,184,0.10)" stroke-dasharray="2,3" />`;
+      }}
     }}
   }}
-  let prevDay = "";
-  const labels = tickIndices.map((i, k) => {{
-    const ts = pts[i][0]; // YYYY-MM-DD HH:MM
+
+  // Clean Supply Sub-Chart (y=184..226)
+  const sepLine = `<line x1="${{OX}}" y1="180" x2="${{OX + W}}" y2="180" stroke="#1F283D" />`;
+  const stepPx = plotSeries.length > 1 ? W / (plotSeries.length - 1) : 24;
+  const barW = Math.max(2.2, Math.min(22, stepPx * 0.68));
+  const useBarStroke = plotSeries.length <= 36;
+  const availBars = plotSeries.map((p, i) => {{
+    const bh = Math.max(3, Math.round(((p.avail || 0) / maxA) * 36));
+    const x = xAt(i);
+    return `<rect x="${{(x - barW / 2).toFixed(1)}}" y="${{226 - bh}}" width="${{barW.toFixed(1)}}" height="${{bh}}" rx="${{barW > 5 ? 2 : 1}}" fill="rgba(0,180,216,0.28)" ${{useBarStroke ? 'stroke="rgba(0,180,216,0.5)" stroke-width="0.8"' : ''}} />`;
+  }}).join("");
+
+  const defs = `<defs>
+    <linearGradient id="minGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#00B4D8" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#00B4D8" stop-opacity="0.0"/>
+    </linearGradient>
+    <filter id="glow"><feGaussianBlur stdDeviation="2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>`;
+
+  let mainBodySvg = "";
+  const smaVals = computeCenteredSMA(plotSeries.map(p => p.min), Math.max(1, Math.min(4, Math.floor(plotSeries.length / 8))));
+
+  if (useDailyMode) {{
+    // Daily Range + Median Candles
+    const colW = Math.max(8, Math.min(28, stepPx * 0.52));
+    const candles = plotSeries.map((d, i) => {{
+      const x = xAt(i);
+      const yLow = yAt(d.low), yHigh = yAt(d.high), yMed = yAt(d.min), yP25 = yAt(d.p25);
+      const boxTop = Math.min(yMed, yP25);
+      const boxH = Math.max(4, Math.abs(yP25 - yMed));
+      const isUp = d.dayDelta === null || d.dayDelta >= 0;
+      const cFill = isUp ? "rgba(42,184,111,0.32)" : "rgba(244,63,94,0.28)";
+      const cStrk = isUp ? "#34D399" : "#FB7185";
+      return `
+        <line x1="${{x.toFixed(1)}}" y1="${{yHigh.toFixed(1)}}" x2="${{x.toFixed(1)}}" y2="${{yLow.toFixed(1)}}" stroke="${{cStrk}}" stroke-width="1.6" opacity="0.85" />
+        <rect x="${{(x - colW / 2).toFixed(1)}}" y="${{(Math.min(yHigh, boxTop)).toFixed(1)}}" width="${{colW.toFixed(1)}}" height="${{Math.max(boxH, Math.abs(yLow - yHigh)).toFixed(1)}}" rx="3" fill="${{cFill}}" stroke="${{cStrk}}" stroke-width="1.3" />
+        <line x1="${{(x - colW / 2).toFixed(1)}}" y1="${{yMed.toFixed(1)}}" x2="${{(x + colW / 2).toFixed(1)}}" y2="${{yMed.toFixed(1)}}" stroke="#FFFFFF" stroke-width="2" />
+      `;
+    }}).join("");
+    const smaPts = smaVals.map((v, i) => [xAt(i), yAt(v)]);
+    const smaPath = plotSeries.length > 1 ? `<path d="${{smoothPath(smaPts)}}" fill="none" stroke="#FBBF24" stroke-width="2" stroke-dasharray="5,3" />` : "";
+    mainBodySvg = candles + smaPath;
+  }} else {{
+    const minPts = plotSeries.map((p, i) => [xAt(i), yAt(p.min)]);
+    const p25Pts = plotSeries.map((p, i) => [xAt(i), yAt(p.p25)]);
+    const medPts = plotSeries.map((p, i) => [xAt(i), yAt(p.med)]);
+    const smaPts = smaVals.map((v, i) => [xAt(i), yAt(v)]);
+    const linePath = arr => plotSeries.length > 20
+      ? "M " + arr.map(pt => `${{pt[0].toFixed(1)}},${{pt[1].toFixed(1)}}`).join(" L ")
+      : smoothPath(arr);
+
+    // Intrabucket min..max wick band (when bucketed) + P25..Med spread band
+    let bucketBand = "";
+    if (plotSeries.some(p => p.high > p.low)) {{
+      const hiPts = plotSeries.map((p, i) => `${{xAt(i).toFixed(1)}},${{yAt(p.high).toFixed(1)}}`);
+      const loPts = [...plotSeries].reverse().map((p, k) => `${{xAt(plotSeries.length - 1 - k).toFixed(1)}},${{yAt(p.low).toFixed(1)}}`);
+      bucketBand = `<polygon points="${{[...hiPts, ...loPts].join(" ")}}" fill="rgba(0,180,216,0.10)" />`;
+    }}
+    const spreadPoly = [...medPts, ...[...p25Pts].reverse()].map(pt => `${{pt[0].toFixed(1)}},${{pt[1].toFixed(1)}}`).join(" ");
+    const spreadBand = `<polygon points="${{spreadPoly}}" fill="rgba(139,92,246,0.08)" />`;
+    const areaPath = linePath(minPts) + ` L ${{minPts[minPts.length - 1][0].toFixed(1)}} ${{OY + H}} L ${{minPts[0][0].toFixed(1)}} ${{OY + H}} Z`;
+
+    const medPath = `<path d="${{linePath(medPts)}}" fill="none" stroke="#8B5CF6" stroke-width="1.5" opacity="0.82" stroke-linejoin="round" />`;
+    const p25Path = `<path d="${{linePath(p25Pts)}}" fill="none" stroke="#2AB86F" stroke-width="1.5" stroke-dasharray="4,3" opacity="0.85" stroke-linejoin="round" />`;
+    const minPath = `<path d="${{linePath(minPts)}}" fill="none" stroke="#00B4D8" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" filter="url(#glow)" />`;
+    const smaPath = plotSeries.length >= 4
+      ? `<path d="${{smoothPath(smaPts)}}" fill="none" stroke="#FBBF24" stroke-width="1.9" stroke-dasharray="6,3" opacity="0.95" />`
+      : "";
+
+    // OLS Regression baseline line
+    let regLineSvg = "";
+    if (stats && plotSeries.length >= 5) {{
+      const ry1 = yAt(stats.regStart), ry2 = yAt(stats.regEnd);
+      regLineSvg = `<line x1="${{OX}}" y1="${{ry1.toFixed(1)}}" x2="${{OX + W}}" y2="${{ry2.toFixed(1)}}" stroke="${{stats.col}}" stroke-width="1.2" stroke-dasharray="2,4" opacity="0.65" />`;
+    }}
+
+    // Zero caterpillar dots on dense data! Only draw dots when <= 24 points, else only Min/Max/Last pins!
+    let sparseMarkers = "";
+    if (plotSeries.length <= 24) {{
+      sparseMarkers = plotSeries.map((p, i) =>
+        `<circle cx="${{xAt(i).toFixed(1)}}" cy="${{yAt(p.min).toFixed(1)}}" r="3.2" fill="#00B4D8" stroke="#080B12" stroke-width="1.3" />`
+      ).join("");
+    }} else {{
+      let minIdx = 0, maxIdx = 0;
+      for (let i = 1; i < plotSeries.length; i++) {{
+        if (plotSeries[i].min <= plotSeries[minIdx].min) minIdx = i;
+        if (plotSeries[i].min >= plotSeries[maxIdx].min) maxIdx = i;
+      }}
+      const lastIdx = plotSeries.length - 1;
+      sparseMarkers =
+        `<circle cx="${{xAt(minIdx).toFixed(1)}}" cy="${{yAt(plotSeries[minIdx].min).toFixed(1)}}" r="3.6" fill="#34D399" stroke="#080B12" stroke-width="1.4" />` +
+        `<circle cx="${{xAt(maxIdx).toFixed(1)}}" cy="${{yAt(plotSeries[maxIdx].min).toFixed(1)}}" r="3.6" fill="#FBBF24" stroke="#080B12" stroke-width="1.4" />` +
+        `<circle cx="${{xAt(lastIdx).toFixed(1)}}" cy="${{yAt(plotSeries[lastIdx].min).toFixed(1)}}" r="3.8" fill="#00B4D8" stroke="#080B12" stroke-width="1.4" />`;
+    }}
+
+    mainBodySvg = `<path d="${{areaPath}}" fill="url(#minGrad)" />` + bucketBand + spreadBand + regLineSvg + medPath + p25Path + minPath + smaPath + sparseMarkers;
+  }}
+
+  // Clipped spike indicator badge
+  let clipNoticeSvg = "";
+  if (clippedHigh || clippedLow) {{
+    const note = clippedHigh ? `✂ Пик: ${{fmtAxisCopper( stats ? stats.rawMax : absMax, spanP )}}` : `✂ Дно: ${{fmtAxisCopper( stats ? stats.rawMin : absMin, spanP )}}`;
+    clipNoticeSvg = `<rect x="${{OX + 6}}" y="${{OY + 2}}" width="${{note.length * 6.8 + 14}}" height="17" rx="4" fill="rgba(15,23,42,0.88)" stroke="rgba(245,158,11,0.4)" />` +
+      `<text x="${{OX + 13}}" y="${{OY + 14}}" fill="#FBBF24" font-size="10" font-family="Fira Code, monospace">${{note}}</text>`;
+  }}
+
+  // Guaranteed Non-Overlapping X-Axis Labels
+  const isMultiDay = !stats || stats.spanHours > 32;
+  const formatTickLabel = (p, idx) => {{
+    if (useDailyMode) return p.label;
+    const ts = p.ts || "";
     const day = ts.slice(8, 10) + "." + ts.slice(5, 7);
     const hm = ts.slice(11, 16);
-    const txt = (k === 0 || day !== prevDay) ? `${{day}} ${{hm}}` : hm;
-    prevDay = day;
-    const x = xAt(i);
-    const anchor = k === 0 && pts.length > 2 ? "start" : (k === tickIndices.length - 1 && pts.length > 2 ? "end" : "middle");
-    return `<line x1="${{x}}" y1="227" x2="${{x}}" y2="233" stroke="#475569" />` +
-           `<text x="${{x}}" y="249" fill="#CBD5E1" font-size="11.5" font-family="Fira Code, monospace" text-anchor="${{anchor}}">${{txt}}</text>`;
-  }}).join("");
-  const hoverLine = `<line id="crosshair" x1="0" y1="${{OY}}" x2="0" y2="230" stroke="#00B4D8" stroke-width="1" stroke-dasharray="3,3" style="display:none;" />`;
-  const hitZones = pts.map((p, i) => {{
-    const x = xAt(i);
-    const hw = pts.length === 1 ? W : W / Math.max(1, pts.length - 1);
-    return `<rect class="hit-zone" data-idx="${{i}}" x="${{x - hw / 2}}" y="0" width="${{hw}}" height="255" fill="transparent" style="cursor:crosshair;" />`;
-  }}).join("");
+    if (isMultiDay) return plotSeries.length <= 5 ? `${{day}} ${{hm}}` : day;
+    return idx === 0 ? `${{day}} ${{hm}}` : hm;
+  }};
+
+  const maxTicks = useDailyMode ? Math.min(7, plotSeries.length) : 5;
+  const candIndices = [];
+  if (plotSeries.length <= maxTicks) {{
+    for (let i = 0; i < plotSeries.length; i++) candIndices.push(i);
+  }} else {{
+    for (let k = 0; k < maxTicks; k++) {{
+      candIndices.push(Math.round((k * (plotSeries.length - 1)) / (maxTicks - 1)));
+    }}
+  }}
+
+  let labelsSvg = "";
+  let lastRightPx = -999;
+  const seenLabels = new Set();
+  candIndices.forEach((idx, k) => {{
+    let txt = formatTickLabel(plotSeries[idx], k);
+    if (isMultiDay && !useDailyMode && seenLabels.has(txt) && plotSeries[idx].ts.length >= 16) {{
+      txt = `${{txt}} ${{plotSeries[idx].ts.slice(11, 13)}}ч`;
+    }}
+    const x = xAt(idx);
+    const estW = txt.length * 6.8;
+    let anchor = "middle";
+    let leftPx = x - estW / 2, rightPx = x + estW / 2;
+    if (k === 0 && plotSeries.length > 2) {{ anchor = "start"; leftPx = x; rightPx = x + estW; }}
+    else if (k === candIndices.length - 1 && plotSeries.length > 2) {{ anchor = "end"; leftPx = x - estW; rightPx = x; }}
+
+    if (leftPx < lastRightPx + 12) return;
+    // Also ensure an interior tick won't collide with the rightmost final tick
+    if (k < candIndices.length - 1 && plotSeries.length > 2) {{
+      const endTxt = formatTickLabel(plotSeries[candIndices[candIndices.length - 1]], candIndices.length - 1);
+      const endLeftPx = (OX + W) - endTxt.length * 6.8;
+      if (rightPx > endLeftPx - 12) return;
+    }}
+    lastRightPx = rightPx;
+    seenLabels.add(txt);
+    labelsSvg += `<line x1="${{x.toFixed(1)}}" y1="227" x2="${{x.toFixed(1)}}" y2="233" stroke="#475569" />` +
+      `<text x="${{x.toFixed(1)}}" y="249" fill="#CBD5E1" font-size="11" font-family="Fira Code, monospace" text-anchor="${{anchor}}">${{txt}}</text>`;
+  }});
 
   let liveOverlaySvg = "";
   if (item._live && item._live.p1 > 0) {{
     const ly = yAt(item._live.p1);
-    const lx = xAt(pts.length - 1);
+    const lx = xAt(plotSeries.length - 1);
     liveOverlaySvg =
-      `<line x1="${{OX}}" y1="${{ly}}" x2="${{OX + W}}" y2="${{ly}}" stroke="#34D399" stroke-width="1.3" stroke-dasharray="4,3" opacity="0.85" />` +
-      `<circle cx="${{lx}}" cy="${{ly}}" r="7" fill="rgba(52,211,153,0.22)" />` +
-      `<circle cx="${{lx}}" cy="${{ly}}" r="4" fill="#34D399" stroke="#080B12" stroke-width="1.5" />` +
-      `<text x="${{OX + W - 4}}" y="${{Math.max(OY + 10, ly - 6)}}" fill="#34D399" font-size="10" font-weight="700" font-family="Fira Code, monospace" text-anchor="end">LIVE</text>`;
+      `<line x1="${{OX}}" y1="${{ly.toFixed(1)}}" x2="${{OX + W}}" y2="${{ly.toFixed(1)}}" stroke="#34D399" stroke-width="1.3" stroke-dasharray="4,3" opacity="0.85" />` +
+      `<circle cx="${{lx.toFixed(1)}}" cy="${{ly.toFixed(1)}}" r="6.5" fill="rgba(52,211,153,0.22)" />` +
+      `<circle cx="${{lx.toFixed(1)}}" cy="${{ly.toFixed(1)}}" r="3.8" fill="#34D399" stroke="#080B12" stroke-width="1.5" />` +
+      `<text x="${{OX + W - 4}}" y="${{Math.max(OY + 10, ly - 6).toFixed(1)}}" fill="#34D399" font-size="10" font-weight="700" font-family="Fira Code, monospace" text-anchor="end">LIVE</text>`;
   }}
 
-  svg.innerHTML = defs + gridLines + sepLine + availBars + spreadBand + `<path d="${{areaPath}}" fill="url(#minGrad)" />` + medPath + p25Path + minPath + dots + liveOverlaySvg + labels + hoverLine + hitZones;
+  const hoverGroup = `
+    <g id="hoverGroup" style="display:none; pointer-events:none;">
+      <line id="crosshair" x1="0" y1="${{OY}}" x2="0" y2="228" stroke="#00B4D8" stroke-width="1" stroke-dasharray="3,3" />
+      <circle id="hDotMed" r="4" fill="#8B5CF6" stroke="#080B12" stroke-width="1.4" />
+      <circle id="hDotP25" r="4" fill="#2AB86F" stroke="#080B12" stroke-width="1.4" />
+      <circle id="hDotMin" r="4.8" fill="#00B4D8" stroke="#FFFFFF" stroke-width="1.5" />
+    </g>
+    <rect id="chartHitOverlay" x="${{OX - 6}}" y="0" width="${{W + 12}}" height="255" fill="transparent" style="cursor:crosshair;" />
+  `;
 
-  svg.querySelectorAll(".hit-zone").forEach(zone => {{
-    zone.addEventListener("mouseenter", () => {{
-      const idx = Number(zone.dataset.idx);
-      const p = pts[idx];
-      const cx = xAt(idx);
-      const ch = svg.querySelector("#crosshair");
-      if (ch) {{ ch.setAttribute("x1", cx); ch.setAttribute("x2", cx); ch.style.display = "block"; }}
-      tooltip.innerHTML = `
-        <div class="mono" style="color:var(--accent); font-weight:600; margin-bottom:4px;">${{p[0]}} UTC</div>
-        <div>Мин. АХ: <b class="mono">${{fmtCoinsHtml(p[1])}}</b></div>
-        <div>P25 (1/4): <b class="mono" style="color:#2AB86F;">${{fmtCoinsHtml(p[2])}}</b></div>
-        <div>Медиана: <b class="mono" style="color:#8B5CF6;">${{fmtCoinsHtml(p[3])}}</b></div>
-        <div style="margin-top:3px; color:var(--muted);">Остаток: <b class="mono" style="color:var(--text);">${{p[4]}} шт.</b></div>
-      `;
-      tooltip.style.display = "block";
-      const pctX = (cx / 520) * 100;
-      tooltip.style.left = pctX > 65 ? "auto" : `calc(${{pctX}}% + 12px)`;
-      tooltip.style.right = pctX > 65 ? `calc(${{100 - pctX}}% + 12px)` : "auto";
-      tooltip.style.top = "44px";
-    }});
+  svg.innerHTML = defs + gridLines + dayDividers + sepLine + availBars + mainBodySvg + clipNoticeSvg + liveOverlaySvg + labelsSvg + hoverGroup;
+
+  const hitRect = svg.querySelector("#chartHitOverlay");
+  const hGroup = svg.querySelector("#hoverGroup");
+  const chLine = svg.querySelector("#crosshair");
+  const dMin = svg.querySelector("#hDotMin");
+  const dP25 = svg.querySelector("#hDotP25");
+  const dMed = svg.querySelector("#hDotMed");
+
+  hitRect?.addEventListener("mousemove", ev => {{
+    const bbox = svg.getBoundingClientRect();
+    if (!bbox.width) return;
+    const svgX = ((ev.clientX - bbox.left) / bbox.width) * 520;
+    const ratio = Math.max(0, Math.min(1, (svgX - OX) / Math.max(1, W)));
+    const idx = plotSeries.length === 1 ? 0 : Math.round(ratio * (plotSeries.length - 1));
+    const p = plotSeries[idx];
+    if (!p) return;
+    const cx = xAt(idx);
+    if (hGroup) hGroup.style.display = "block";
+    if (chLine) {{ chLine.setAttribute("x1", cx); chLine.setAttribute("x2", cx); }}
+    if (dMin) {{ dMin.setAttribute("cx", cx); dMin.setAttribute("cy", yAt(p.min)); }}
+    if (dP25) {{ dP25.setAttribute("cx", cx); dP25.setAttribute("cy", yAt(p.p25)); }}
+    if (dMed) {{ dMed.setAttribute("cx", cx); dMed.setAttribute("cy", yAt(p.med)); }}
+
+    const hdrTxt = useDailyMode
+      ? `День ${{p.label}} (${{p.count}} снимков)`
+      : (p.count > 1 ? `${{p.tsRange}} (${{p.count}} сн.)` : `${{p.ts}} UTC`);
+    const wickLine = (p.high > p.low)
+      ? `<div style="color:var(--muted);font-size:11px;">Диапазон: <span class="mono">${{fmtCoinsHtml(p.low)}} – ${{fmtCoinsHtml(p.high)}}</span></div>`
+      : "";
+    const smaRow = smaVals[idx]
+      ? `<div>Тренд (SMA): <b class="mono" style="color:#FBBF24;">${{fmtCoinsHtml(Math.round(smaVals[idx]))}}</b></div>`
+      : "";
+    tooltip.innerHTML = `
+      <div class="mono" style="color:var(--accent); font-weight:600; margin-bottom:4px;">${{hdrTxt}}</div>
+      <div>${{useDailyMode ? 'Мед. Мин:' : 'Мин. АХ:'}} <b class="mono">${{fmtCoinsHtml(p.min)}}</b></div>
+      ${{smaRow}}
+      <div>P25 (1/4): <b class="mono" style="color:#2AB86F;">${{fmtCoinsHtml(p.p25)}}</b></div>
+      <div>Медиана: <b class="mono" style="color:#8B5CF6;">${{fmtCoinsHtml(p.med)}}</b></div>
+      ${{wickLine}}
+      <div style="margin-top:3px; color:var(--muted);">Остаток: <b class="mono" style="color:var(--text);">${{p.avail}} шт.</b></div>
+    `;
+    tooltip.style.display = "block";
+    const pctX = (cx / 520) * 100;
+    tooltip.style.left = pctX > 60 ? "auto" : `calc(${{pctX}}% + 12px)`;
+    tooltip.style.right = pctX > 60 ? `calc(${{100 - pctX}}% + 12px)` : "auto";
+    tooltip.style.top = "52px";
   }});
-  svg.addEventListener("mouseleave", () => {{
-    const ch = svg.querySelector("#crosshair");
-    if (ch) ch.style.display = "none";
+
+  hitRect?.addEventListener("mouseleave", () => {{
+    if (hGroup) hGroup.style.display = "none";
     tooltip.style.display = "none";
   }});
 }}
@@ -1603,9 +2367,12 @@ function signalBadge(sig) {{
 
 function applyViewVisibility() {{
   const isTrans = currentView === "transmutes";
+  const isLive = currentView === "live_scan";
+  document.getElementById("hourlyKpiGrid")?.classList.toggle("hidden", isLive);
   document.getElementById("signalsSection").classList.toggle("hidden", currentView !== "overview" && currentView !== "signals");
-  document.getElementById("workspaceSplit").classList.toggle("hidden", isTrans);
+  document.getElementById("workspaceSplit").classList.toggle("hidden", isTrans || isLive);
   document.getElementById("transmutesSection").classList.toggle("hidden", !isTrans);
+  document.getElementById("liveScanSection")?.classList.toggle("hidden", !isLive);
 }}
 
 function renderTable() {{
@@ -1648,6 +2415,7 @@ function renderTable() {{
       <td style="color:var(--muted);">${{it.liquidity}}</td>
       <td class="mono num"><b>${{fmtCoinsHtml(it.current_min)}}</b>${{(() => {{ if (!it._live || !(it._live.p1 > 0)) return ''; const dp = it._api_min > 0 ? ((it._live.p1 - it._api_min) / it._api_min) * 100 : 0; const dTxt = Math.abs(dp) >= 1 ? ` <span style="font-size:10px;color:${{dp < 0 ? '#34D399' : '#F59E0B'}};">${{dp > 0 ? '+' : ''}}${{Math.round(dp)}}%</span>` : ''; return `<span style="display:inline-block;margin-left:5px;padding:1px 5px;border-radius:4px;font-size:10px;font-weight:700;background:rgba(16,185,129,.16);color:#34D399;border:1px solid rgba(52,211,153,.35);vertical-align:middle;" title="Живая цена из аддона${{it._live.vDrain ? ' · Выкуп/ч: ' + it._live.vDrain : ''}}${{it._live.dips ? ' · Просадки: ' + it._live.dips : ''}}${{it._live.winRate != null ? ' · WR: ' + it._live.winRate + '%' : ''}}">LIVE</span>${{dTxt}}`; }})()}}</td>
       <td class="mono num" style="color:var(--muted);">${{fmtCoinsHtml(it.p25)}}</td>
+      <td class="mono num">${{fmtTrendCell(it.trend_pct, it.trend_dir)}}</td>
       <td class="mono num" style="color:var(--muted);">${{fmtCoinsHtml(it.craft_cost)}}</td>
       <td class="num ${{it.craft_profit > 0 ? 'pos' : it.craft_profit < 0 ? 'neg' : 'mono'}}">${{fmtCoinsHtml(it.craft_profit)}}</td>
       <td class="num ${{it.roi > 0 ? 'pos' : it.roi < 0 ? 'neg' : 'mono'}}">${{it.roi_fmt}}</td>
@@ -1736,6 +2504,649 @@ function renderTable() {{
   }}
 }}
 
+const ITEMS_BY_ID = new Map(ITEMS.map(it => [Number(it.item_id), it]));
+for (const it of ITEMS) {{
+  it._orig_min = it.current_min;
+  it._orig_craft_cost = it.craft_cost;
+  it._orig_craft_profit = it.craft_profit;
+  it._orig_roi = it.roi;
+  it._orig_roi_fmt = it.roi_fmt;
+}}
+
+let LIVE_ROWS = [];
+let livePayloadMeta = null;
+let liveFilterMode = "all";
+let liveSortKey = "turnoverCopper";
+let liveSortDir = -1;
+let selectedLiveId = null;
+
+function fmtAgeShort(ageSec) {{
+  if (ageSec === null || ageSec === undefined || ageSec < 0) return {{ txt: "—", cls: "age-stale" }};
+  if (ageSec < 120) return {{ txt: `${{Math.floor(ageSec)}}с LIVE`, cls: "age-live" }};
+  if (ageSec < 900) return {{ txt: `${{Math.floor(ageSec / 60)}}м`, cls: "age-fresh" }};
+  if (ageSec < 3600) return {{ txt: `${{Math.floor(ageSec / 60)}}м`, cls: "age-warm" }};
+  const h = Math.floor(ageSec / 3600);
+  if (h < 48) return {{ txt: `${{h}}ч`, cls: "age-stale" }};
+  return {{ txt: `${{Math.floor(h / 24)}}д`, cls: "age-stale" }};
+}}
+
+function fmtHoursTTC(hrs) {{
+  if (hrs === null || hrs === undefined || !Number.isFinite(hrs)) return "—";
+  if (hrs < 0.05) return "< 3м";
+  if (hrs < 1) return `~${{Math.max(1, Math.round(hrs * 60))}}м`;
+  if (hrs < 24) return `~${{hrs.toFixed(1)}}ч`;
+  return `>24ч`;
+}}
+
+function clsBadgeHtml(clsVal) {{
+  if (clsVal === null || clsVal === undefined) return `<span class="meta">—</span>`;
+  let bg = "rgba(148,163,184,0.14)", col = "#94A3B8", brd = "rgba(148,163,184,0.28)";
+  if (clsVal >= 80) {{ bg = "rgba(42,184,111,0.16)"; col = "#34D399"; brd = "rgba(52,211,153,0.4)"; }}
+  else if (clsVal >= 55) {{ bg = "rgba(0,180,216,0.14)"; col = "#38BDF8"; brd = "rgba(56,189,248,0.36)"; }}
+  else if (clsVal >= 35) {{ bg = "rgba(245,158,11,0.14)"; col = "#FBBF24"; brd = "rgba(245,158,11,0.36)"; }}
+  else {{ bg = "rgba(244,63,94,0.14)"; col = "#FB7185"; brd = "rgba(244,63,94,0.34)"; }}
+  return `<span class="cls-pill" style="background:${{bg}};color:${{col}};border:1px solid ${{brd}};">${{clsVal}}</span>`;
+}}
+
+function buildGoblinVerdict(row) {{
+  const notes = [];
+  if (row.p1 > 0 && row.p2 > row.p1 && row.spreadPct >= 3) {{
+    const flipNet = Math.floor(row.p2 * 0.95) - row.p1;
+    if (flipNet > 0) {{
+      notes.push(`<b style="color:#38BDF8;">🪤 Возможная приманка / Флип:</b> 1-й лот (${{row.q1 != null ? row.q1 + " шт." : "мин."}}) стоит на <b>${{row.spreadPct.toFixed(1)}}%</b> дешевле опорного пола p2. Чистая маржа выкупа под перевыставление по p2: <b class="pos">+${{fmtCoinsHtml(flipNet)}}/шт.</b>`);
+    }} else {{
+      notes.push(`<b style="color:#FBBF24;">Узкий спред p1→p2 (${{row.spreadPct.toFixed(1)}}%):</b> комиссия АХ 5% съест прямой флип, но лот выгоден как дешёвый реагент в крафт.`);
+    }}
+  }}
+  if (row.apiDeltaPct !== null && Math.abs(row.apiDeltaPct) >= 8) {{
+    if (row.apiDeltaPct < 0) {{
+      notes.push(`<b style="color:#34D399;">📉 Просадка к часовому API (${{row.apiDeltaPct.toFixed(1)}}%):</b> внутриигровая цена заметно ниже часового снимка — отличное окно для закупа сырья.`);
+    }} else {{
+      notes.push(`<b style="color:#F59E0B;">📈 Выше часового API (+${{row.apiDeltaPct.toFixed(1)}}%):</b> дешёвые лоты уже выкупили в игре; ориентируйтесь на живой p1, а не старый часовой синк.`);
+    }}
+  }}
+  if (row.vDrain >= 50) {{
+    notes.push(`<b style="color:#34D399;">🔥 Высокая скорость выкупа (${{row.vDrain}} шт./ч):</b> живой спрос подтверждён, стена +5% (${{row.wallQty ?? 0}} шт.) уходит за <b>${{fmtHoursTTC(row.ttcHours)}}</b>. Безопасно продавать средними пачками без агрессивного демпинга.`);
+  }} else if (row.vDrain > 0 && row.vDrain < 3 && (row.wallQty || 0) >= 50) {{
+    notes.push(`<b style="color:#FB7185;">⚠ Медленный стакан:</b> выкуп всего ${{row.vDrain}} шт./ч при стене ${{row.wallQty}} шт. (${{fmtHoursTTC(row.ttcHours)}}). Не закупайте крупный объём и не делайте ресет.`);
+  }} else if (row.p1 > 0 && row.vDrain === 0) {{
+    notes.push(`<span style="color:var(--muted);">Позиционный рынок: за текущую сессию сканирования поглощения стены не зафиксировано (vDrain = 0). Торгуйте малыми партиями.</span>`);
+  }}
+  if (row.liveCraftProfit !== null && row.is_craftable) {{
+    if (row.liveCraftProfit > 2000) {{
+      notes.push(`<b style="color:#34D399;">⚒ LIVE-крафт в плюсе:</b> +${{fmtCoinsHtml(row.liveCraftProfit)}} (${{row.liveCraftRoi >= 0 ? "+" : ""}}${{Math.round(row.liveCraftRoi)}}% ROI, живых реагентов: ${{row.liveReagCount}}/${{row.totalReagCount}}).`);
+    }} else if (row.liveCraftProfit <= 0) {{
+      notes.push(`<b style="color:#FB7185;">⚒ Крафт убыточен по живым ценам:</b> ${{fmtCoinsHtml(row.liveCraftProfit)}} после 5% комиссии АХ.`);
+    }}
+  }}
+  if (!notes.length) {{
+    if (!row.p1 && row.avgFloor > 0) {{
+      return `В пакете сохранена снайпер-история среднего пола (<b>${{fmtCoinsHtml(row.avgFloor)}}</b>). Прогоните предмет в Market Scanner в игре для полной раскладки стен +5%/+10%/+15%.`;
+    }}
+    return `Стабильный стакан без резких перекосов (CLS ${{row.cls ?? "—"}}/100, сканов: ${{row.scans}}). Используйте опорный пол p2 для выставления лотов.`;
+  }}
+  return notes.join("<br/>");
+}}
+
+function drawLiveInspector(row) {{
+  if (!row) return;
+  selectedLiveId = row.item_id;
+  const qCls = row.quality ? `q-${{row.quality}}` : "q-COMMON";
+  const iconHtml = row.icon
+    ? `<img src="${{row.icon}}" style="width:26px;height:26px;border-radius:5px;border:1px solid #475569;vertical-align:middle;" />`
+    : "";
+  document.getElementById("liveInspTitle").innerHTML = `<span style="display:inline-flex;align-items:center;gap:8px;">${{iconHtml}}<span class="${{qCls}}">${{row.name_ru}}</span> <span class="mono meta">#${{row.item_id}}</span></span>`;
+
+  const ageObj = fmtAgeShort(row.ageSec);
+  const confTxt = row.confidence !== null ? `Надёжность: <b class="mono" style="color:${{row.confidence >= 75 ? '#34D399' : '#FBBF24'}};">${{row.confidence}}%</b>` : `Сканов: <b class="mono">${{row.scans}}</b>`;
+  document.getElementById("liveInspConfidenceBadge").innerHTML = confTxt;
+  const histPtsForLive = HISTORY[String(row.item_id)] || [];
+  const liveTrendStats = histPtsForLive.length >= 2 ? computeDynamicsStats(histPtsForLive, row.p1) : null;
+  const liveTrendBadge = liveTrendStats
+    ? ` · Тренд дней: <span style="color:${{liveTrendStats.col}};font-weight:700;">${{liveTrendStats.icon}} ${{liveTrendStats.verdict}} (${{liveTrendStats.effPct > 0 ? '+' : ''}}${{liveTrendStats.effPct.toFixed(1)}}%)</span>`
+    : "";
+  document.getElementById("liveInspMeta").innerHTML =
+    `Группа: <b>${{row.group}}</b> · Скан: <span class="mono ${{ageObj.cls}}">${{ageObj.txt}}</span> · Замеров: <b class="mono">${{row.scans}}</b>${{liveTrendBadge}}`;
+
+  const histBtn = document.getElementById("liveOpenHistoryBtn");
+  if (histBtn) {{
+    const hasHist = Boolean(ITEMS_BY_ID.get(row.item_id));
+    histBtn.style.display = hasHist ? "inline-block" : "none";
+    histBtn.onclick = () => {{
+      const target = ITEMS_BY_ID.get(row.item_id);
+      if (!target) return;
+      setActiveView("ALL", "Весь рынок");
+      drawDynamicsChart(target);
+      document.getElementById("inspectorSection")?.scrollIntoView({{ behavior: "smooth", block: "nearest" }});
+    }};
+  }}
+
+  const q1Txt = row.q1 !== null ? ` <span class="meta">×${{row.q1}} шт.</span>` : "";
+  document.getElementById("liP1").innerHTML = row.p1 > 0 ? `${{fmtCoinsHtml(row.p1)}}${{q1Txt}}` : "—";
+  const spTxt = row.spreadPct > 0 ? ` <span style="font-size:11.5px;color:${{row.spreadPct >= 3 ? '#38BDF8' : 'var(--muted)'}};">(+${{row.spreadPct.toFixed(1)}}%)</span>` : "";
+  document.getElementById("liP2").innerHTML = row.p2 > 0 ? `${{fmtCoinsHtml(row.p2)}}${{spTxt}}` : (row.avgFloor > 0 ? `${{fmtCoinsHtml(row.avgFloor)}} <span class="meta">(ср. пол)</span>` : "—");
+  document.getElementById("liDrain").innerHTML = row.vDrain > 0
+    ? `${{row.vDrain}} шт./ч <span class="meta">(${{fmtCoinsHtml(row.turnoverCopper)}}/ч)</span>`
+    : `<span class="meta">0 шт./ч</span>`;
+  document.getElementById("liTTC").innerHTML = row.wallQty !== null
+    ? `${{fmtHoursTTC(row.ttcHours)}} <span class="meta">(${{row.wallQty}} / ${{row.totalDepth ?? row.wallQty}} шт. · CLS ${{row.cls ?? '—'}})</span>`
+    : "—";
+  document.getElementById("liReset").innerHTML = row.resetCost15 > 0
+    ? `${{fmtCoinsHtml(row.resetCost15)}} <span class="meta">(${{row.wall15Qty ?? '—'}} шт.)</span>`
+    : `<span class="meta">Нет глубоких стен</span>`;
+
+  const snParts = [];
+  if (row.sniperScore !== null) snParts.push(`Score ${{row.sniperScore}}`);
+  if (row.dipsTotal > 0) snParts.push(`Просадок: ${{row.dipsTotal}}`);
+  if (row.dipDepthAvg) snParts.push(`-${{row.dipDepthAvg}}%`);
+  if (row.dipDurAvg) snParts.push(`${{row.dipDurAvg}}с`);
+  if (row.winRate !== null) snParts.push(`WR ${{row.winRate}}% (${{row.attempts}})`);
+  if (row.reboundRatio) snParts.push(`Отскок ${{row.reboundRatio}}x`);
+  document.getElementById("liSniper").innerHTML = snParts.length
+    ? `<span style="font-size:12px;color:#FBBF24;">${{snParts.join(" · ")}}</span>`
+    : `<span class="meta">Просадок не было</span>`;
+
+  const cmBox = document.getElementById("liveInspCraftMail");
+  const cmLines = [];
+  if (row.is_craftable && row.liveCraftCost !== null) {{
+    const pCol = row.liveCraftProfit > 0 ? "pos" : "neg";
+    cmLines.push(
+      `<div><b>⚒ LIVE Крафт (${{row.profession}}):</b> Себест. <b class="mono">${{fmtCoinsHtml(row.liveCraftCost)}}</b> ` +
+      `(LIVE реаг.: <b>${{row.liveReagCount}}/${{row.totalReagCount}}</b>) → Чистый профит: <span class="${{pCol}}">${{fmtCoinsHtml(row.liveCraftProfit)}}</span> ` +
+      `<span class="mono">(${{row.liveCraftRoi !== null ? (row.liveCraftRoi >= 0 ? '+' : '') + Math.round(row.liveCraftRoi) + '%' : '—'}})</span></div>` +
+      `<div class="meta" style="margin-top:2px;">${{row.reagBreakdownHtml || row.reagents}}</div>`
+    );
+  }}
+  if (row.sale && row.sale.avgSellNet > 0) {{
+    cmLines.push(
+      `<div style="color:#C4B5FD;"><b>✉ Подтверждённые продажи с почты:</b> чистыми <b class="mono">${{fmtCoinsHtml(row.sale.avgSellNet)}}</b>/шт. · продано <b>${{row.sale.qty}} шт.</b> (${{row.sale.deals}} сд.)</div>`
+    );
+  }}
+  if (cmLines.length) {{
+    cmBox.innerHTML = cmLines.join("<div style='border-top:1px solid var(--border);margin:6px 0;'></div>");
+    cmBox.style.display = "block";
+  }} else {{
+    cmBox.style.display = "none";
+  }}
+
+  document.getElementById("liveInspVerdict").innerHTML = buildGoblinVerdict(row);
+
+  // Render Order-Book Depth Echelon SVG
+  const svg = document.getElementById("liveDepthSvg");
+  const sumEl = document.getElementById("liveDepthSummary");
+  const tiers = [];
+  if (row.q1 !== null && row.p1 > 0) tiers.push({{ lbl: "1-й лот (p1)", qty: row.q1, col: "#34D399" }});
+  if (row.wallQty !== null) tiers.push({{ lbl: "Стена +5%", qty: row.wallQty, col: "#00B4D8" }});
+  if (row.wall10Qty !== null && row.wall10Qty > 0) tiers.push({{ lbl: "Стена +10%", qty: row.wall10Qty, col: "#38BDF8" }});
+  if (row.wall15Qty !== null && row.wall15Qty > 0) tiers.push({{ lbl: "Стена +15%", qty: row.wall15Qty, col: "#8B5CF6" }});
+  if (row.totalDepth !== null) tiers.push({{ lbl: "Весь стакан", qty: row.totalDepth, col: "#64748B" }});
+
+  sumEl.textContent = row.totalDepth !== null ? `Глубина: ${{row.totalDepth}} шт.` : (row.avgFloor ? `Ср. пол: ${{fmtCopper(row.avgFloor)}}` : "—");
+
+  if (!tiers.length) {{
+    svg.innerHTML = `<text x="16" y="88" fill="#94A3B8" font-size="12.5">В пакете только снайпер-история (средний пол: ${{fmtCopper(row.avgFloor)}})</text>`;
+    return;
+  }}
+
+  const maxQ = Math.max(1, ...tiers.map(t => t.qty));
+  const barAreaW = 250;
+  const rowGap = Math.min(26, Math.floor(130 / tiers.length));
+  const barsSvg = tiers.map((t, idx) => {{
+    const y = 10 + idx * rowGap;
+    const w = Math.max(5, Math.round((t.qty / maxQ) * barAreaW));
+    const share = row.totalDepth > 0 ? `${{Math.min(100, Math.round((t.qty / row.totalDepth) * 100))}}%` : "";
+    return `
+      <text x="4" y="${{y + 13}}" fill="#CBD5E1" font-size="11.5" font-family="Fira Sans, sans-serif">${{t.lbl}}</text>
+      <rect x="102" y="${{y + 2}}" width="${{barAreaW}}" height="14" rx="4" fill="#0B0F17" stroke="#1E293B" />
+      <rect x="102" y="${{y + 2}}" width="${{w}}" height="14" rx="4" fill="${{t.col}}" opacity="0.86" />
+      <text x="${{360}}" y="${{y + 13}}" fill="#F1F5F9" font-size="11.5" font-weight="600" font-family="Fira Code, monospace">${{t.qty}} шт. <tspan fill="#64748B" font-weight="400">${{share}}</tspan></text>
+    `;
+  }}).join("");
+
+  const anchors = [];
+  if (row.p1 > 0) anchors.push(`p1: ${{fmtCopper(row.p1)}}`);
+  if (row.p2 > 0 && row.p2 !== row.p1) anchors.push(`p2: ${{fmtCopper(row.p2)}}`);
+  if (row.avgFloor > 0) anchors.push(`Ср.пол: ${{fmtCopper(row.avgFloor)}}`);
+  if (row.apiMin > 0) anchors.push(`API: ${{fmtCopper(row.apiMin)}}`);
+  const footerY = 168;
+  const anchorLine = `<line x1="4" y1="148" x2="454" y2="148" stroke="#1E293B" />` +
+    `<text x="4" y="${{footerY}}" fill="#94A3B8" font-size="11" font-family="Fira Code, monospace">${{anchors.join("  ·  ")}}</text>`;
+  svg.innerHTML = barsSvg + anchorLine;
+}}
+
+function updateLiveSortHeaders() {{
+  document.querySelectorAll("th.live-sortable").forEach(th => {{
+    const base = th.dataset.label || th.textContent.replace(/ [▲▼]$/, "");
+    th.dataset.label = base;
+    if (th.dataset.lsort === liveSortKey) {{
+      th.classList.add("active-sort");
+      th.textContent = base + (liveSortDir === 1 ? " ▲" : " ▼");
+    }} else {{
+      th.classList.remove("active-sort");
+      th.textContent = base;
+    }}
+  }});
+}}
+
+function renderLiveScanView() {{
+  const tbody = document.getElementById("liveScanBody");
+  if (!tbody) return;
+
+  // Update KPI cards & Bento summaries
+  const withBook = LIVE_ROWS.filter(r => r.p1 > 0);
+  const fresh15 = LIVE_ROWS.filter(r => r.ageSec !== null && r.ageSec < 900);
+  const totalTurnover = withBook.reduce((acc, r) => acc + (r.turnoverCopper || 0), 0);
+  const topDrainRow = [...withBook].sort((a, b) => (b.turnoverCopper - a.turnoverCopper) || (b.vDrain - a.vDrain))[0];
+  const spreadRows = withBook.filter(r => (r.spreadPct >= 2.5) || (r.apiDeltaPct !== null && r.apiDeltaPct <= -8));
+  const dipRows = LIVE_ROWS.filter(r => r.dipsTotal > 0 || (r.attempts > 0));
+  const totalDipsSum = LIVE_ROWS.reduce((acc, r) => acc + (r.dipsTotal || 0), 0);
+  const wrRows = LIVE_ROWS.filter(r => r.winRate !== null && r.attempts > 0);
+  const avgWr = wrRows.length ? Math.round(wrRows.reduce((a, r) => a + r.winRate, 0) / wrRows.length) : null;
+  const profLiveCrafts = LIVE_ROWS.filter(r => r.is_craftable && r.liveCraftProfit !== null && r.liveCraftProfit > 0)
+    .sort((a, b) => b.liveCraftProfit - a.liveCraftProfit);
+  const salesEntries = livePayloadMeta && livePayloadMeta.salesByName ? Object.entries(livePayloadMeta.salesByName).filter(([, s]) => s && s.qty > 0) : [];
+
+  document.getElementById("lkTotal").textContent = String(LIVE_ROWS.length);
+  document.getElementById("lkTotalSub").textContent = `${{withBook.length}} со стаканом · ${{LIVE_ROWS.length - withBook.length}} снайпер-лог`;
+  document.getElementById("lkFresh").textContent = `${{fresh15.length}} / ${{LIVE_ROWS.length}}`;
+  if (LIVE_ROWS.length > 0) {{
+    const minAge = Math.min(...LIVE_ROWS.filter(r => r.ageSec !== null).map(r => r.ageSec));
+    document.getElementById("lkFreshSub").textContent = Number.isFinite(minAge) ? `Новейший скан: ${{fmtAgeShort(minAge).txt}}` : "Свежесть < 15 мин";
+  }}
+  document.getElementById("lkTurnover").innerHTML = totalTurnover > 0 ? fmtCoinsHtml(totalTurnover) : "0";
+  document.getElementById("lkTurnoverSub").textContent = topDrainRow ? `Лидер: ${{topDrainRow.name_ru}} (${{topDrainRow.vDrain}}/ч)` : "Ожидание замеров vDrain";
+  document.getElementById("lkSpreads").textContent = String(spreadRows.length);
+  document.getElementById("lkSpreadsSub").textContent = `Спред p1→p2 ≥ 2.5% или дисконт ≥ 8% к API`;
+  document.getElementById("lkDips").textContent = String(totalDipsSum);
+  document.getElementById("lkDipsSub").textContent = avgWr !== null ? `${{dipRows.length}} поз. · Средний Win Rate: ${{avgWr}}%` : `${{dipRows.length}} активных снайпер-целей`;
+
+  if (profLiveCrafts.length > 0) {{
+    document.getElementById("lkSalesCraft").innerHTML = `+${{fmtCoinsHtml(profLiveCrafts[0].liveCraftProfit)}}`;
+    document.getElementById("lkSalesCraftSub").textContent = `${{profLiveCrafts.length}} LIVE-крафтов в плюсе (${{profLiveCrafts[0].name_ru}})`;
+  }} else if (salesEntries.length > 0) {{
+    const dealsSum = salesEntries.reduce((a, [, s]) => a + (s.deals || 1), 0);
+    document.getElementById("lkSalesCraft").textContent = `${{dealsSum}} сд.`;
+    document.getElementById("lkSalesCraftSub").textContent = `Подтверждено почтой (${{salesEntries.length}} предм.)`;
+  }} else {{
+    document.getElementById("lkSalesCraft").textContent = "—";
+    document.getElementById("lkSalesCraftSub").textContent = "Нет крафтов / сделок в пакете";
+  }}
+
+  // Populate 3 Bento Panels
+  const drainBox = document.getElementById("liveTopDrainBox");
+  const top6Drain = [...withBook].filter(r => r.vDrain > 0).sort((a, b) => b.turnoverCopper - a.turnoverCopper).slice(0, 5);
+  drainBox.innerHTML = top6Drain.length ? top6Drain.map(r => `
+    <div class="live-mini-item" data-live-pick="${{r.item_id}}">
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b class="${{r.quality ? 'q-' + r.quality : ''}}">${{r.name_ru}}</b> <span class="meta">· ${{r.vDrain}}/ч</span></span>
+      <span class="mono pos">${{fmtCoinsHtml(r.turnoverCopper)}}/ч</span>
+    </div>
+  `).join("") : `<div class="meta">Нет позиций с ненулевым выкупом vDrain</div>`;
+
+  const anomBox = document.getElementById("liveTopAnomaliesBox");
+  const topAnom = [...withBook]
+    .filter(r => r.spreadPct >= 2 || (r.apiDeltaPct !== null && Math.abs(r.apiDeltaPct) >= 5))
+    .sort((a, b) => (Math.max(b.spreadPct * 2, Math.abs(b.apiDeltaPct || 0)) - Math.max(a.spreadPct * 2, Math.abs(a.apiDeltaPct || 0))))
+    .slice(0, 5);
+  anomBox.innerHTML = topAnom.length ? topAnom.map(r => {{
+    const badgeTxt = r.spreadPct >= 2.5
+      ? `<span class="mono" style="color:#38BDF8;">Спред +${{r.spreadPct.toFixed(1)}}%${{r.q1 !== null ? ' (×' + r.q1 + ')' : ''}}</span>`
+      : `<span class="mono" style="color:${{(r.apiDeltaPct || 0) < 0 ? '#34D399' : '#F59E0B'}};">${{(r.apiDeltaPct || 0) > 0 ? '+' : ''}}${{Math.round(r.apiDeltaPct || 0)}}% к API</span>`;
+    return `
+      <div class="live-mini-item" data-live-pick="${{r.item_id}}">
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b class="${{r.quality ? 'q-' + r.quality : ''}}">${{r.name_ru}}</b> <span class="meta">${{fmtCoinsHtml(r.p1)}}</span></span>
+        ${{badgeTxt}}
+      </div>
+    `;
+  }}).join("") : `<div class="meta">Все живые цены совпадают с опорным полом и часовым API</div>`;
+
+  const snMailBox = document.getElementById("liveTopSniperMailBox");
+  const topSn = [...LIVE_ROWS].filter(r => r.dipsTotal > 0 || r.winRate !== null).sort((a, b) => (b.dipsTotal - a.dipsTotal) || ((b.sniperScore || 0) - (a.sniperScore || 0))).slice(0, 4);
+  const mailHtml = salesEntries.slice(0, 2).map(([nm, s]) => `
+    <div class="live-mini-item" style="border-color:rgba(192,132,252,0.32);">
+      <span><span style="color:#C4B5FD;">✉ ${{nm}}</span> <span class="meta">×${{s.qty}} (${{s.deals}} сд.)</span></span>
+      <span class="mono" style="color:#C4B5FD;">${{s.avgSellNet > 0 ? fmtCoinsHtml(s.avgSellNet) : '—'}}</span>
+    </div>
+  `).join("");
+  const snHtml = topSn.map(r => `
+    <div class="live-mini-item" data-live-pick="${{r.item_id}}">
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b>${{r.name_ru}}</b> <span class="meta">просадок: ${{r.dipsTotal}}</span></span>
+      <span class="mono" style="color:#FBBF24;">${{r.winRate !== null ? 'WR ' + r.winRate + '%' : (r.sniperScore ? 'Sniper ' + r.sniperScore : '—')}}</span>
+    </div>
+  `).join("");
+  snMailBox.innerHTML = (snHtml + mailHtml) || `<div class="meta">Нет зафиксированных просадок и писем с продаж</div>`;
+
+  document.querySelectorAll("[data-live-pick]").forEach(el => {{
+    el.addEventListener("click", () => {{
+      const found = LIVE_ROWS.find(x => String(x.item_id) === el.dataset.livePick);
+      if (found) {{
+        drawLiveInspector(found);
+        tbody.querySelectorAll("tr.selected-row").forEach(x => x.classList.remove("selected-row"));
+        tbody.querySelector(`tr[data-lid="${{found.item_id}}"]`)?.classList.add("selected-row");
+      }}
+    }});
+  }});
+
+  // Filter & sort table
+  const filtered = LIVE_ROWS.filter(r => {{
+    if (liveFilterMode === "fresh" && !(r.ageSec !== null && r.ageSec < 900)) return false;
+    if (liveFilterMode === "drain" && !(r.vDrain >= 20)) return false;
+    if (liveFilterMode === "spread" && !(r.spreadPct >= 2.0 || (r.apiDeltaPct !== null && r.apiDeltaPct <= -5))) return false;
+    if (liveFilterMode === "sniper" && !(r.dipsTotal > 0 || (r.sniperScore || 0) >= 35 || r.winRate !== null)) return false;
+    if (liveFilterMode === "craft" && !r.is_craftable) return false;
+    if (liveFilterMode === "fav" && !FAVORITES.has(r.item_id)) return false;
+    if (currentQuery && !r.name_ru.toLowerCase().includes(currentQuery) && !String(r.item_id).includes(currentQuery)) return false;
+    return true;
+  }}).sort((a, b) => {{
+    const va = a[liveSortKey], vb = b[liveSortKey];
+    const aNull = va === null || va === undefined;
+    const bNull = vb === null || vb === undefined;
+    if (aNull && bNull) return 0;
+    if (aNull) return 1;
+    if (bNull) return -1;
+    if (typeof va === "string") return va.localeCompare(vb, "ru") * liveSortDir;
+    return (va - vb) * liveSortDir;
+  }});
+
+  updateLiveSortHeaders();
+  document.getElementById("liveCountInfo").textContent = `Показано ${{filtered.length}} из ${{LIVE_ROWS.length}} отсканированных в игре`;
+
+  if (!filtered.length) {{
+    tbody.innerHTML = `<tr><td colspan="13" style="text-align:center; padding:26px; color:var(--muted);">Нет позиций по выбранному фильтру. Нажмите «↻ Обновить с облака» или «📋 Вставить GB_LIVE_V2» для импорта свежего скана из игры.</td></tr>`;
+    return;
+  }}
+
+  tbody.innerHTML = filtered.map(r => {{
+    const iconTag = r.icon
+      ? `<img class="item-icon" src="${{r.icon}}" loading="lazy" alt="" />`
+      : `<span class="item-icon" style="display:inline-grid;place-items:center;font-size:10px;color:var(--muted);">•</span>`;
+    const qCls = r.quality ? `q-${{r.quality}}` : "";
+    const isFav = FAVORITES.has(r.item_id);
+    const ageObj = fmtAgeShort(r.ageSec);
+    const q1Badge = r.q1 !== null
+      ? ` <span class="mono" style="font-size:10.5px;padding:1px 4px;border-radius:4px;background:${{r.q1 <= 3 ? 'rgba(245,158,11,0.18)' : 'rgba(255,255,255,0.05)'}};color:${{r.q1 <= 3 ? '#FBBF24' : 'var(--muted)'}};" title="Объём на лучшей цене p1">×${{r.q1}}</span>`
+      : "";
+    const p1Html = r.p1 > 0 ? `<b>${{fmtCoinsHtml(r.p1)}}</b>${{q1Badge}}` : (r.avgFloor > 0 ? `<span class="meta" title="Средний пол по снайперу">~${{fmtCoinsHtml(r.avgFloor)}}</span>` : "—");
+    const p2Html = r.p2 > 0
+      ? `${{fmtCoinsHtml(r.p2)}}${{r.spreadPct >= 0.5 ? ` <span class="mono" style="font-size:11px;color:${{r.spreadPct >= 3 ? '#38BDF8' : 'var(--muted)'}};">+${{r.spreadPct.toFixed(1)}}%</span>` : ""}}`
+      : "—";
+    const apiHtml = r.apiDeltaPct !== null
+      ? `<span class="mono" style="color:${{r.apiDeltaPct <= -5 ? '#34D399' : r.apiDeltaPct >= 5 ? '#F59E0B' : 'var(--muted)'}};font-weight:${{Math.abs(r.apiDeltaPct) >= 5 ? 700 : 400}};">${{r.apiDeltaPct > 0 ? '+' : ''}}${{r.apiDeltaPct.toFixed(1)}}%</span>`
+      : `<span class="meta">—</span>`;
+    const drainHtml = r.vDrain > 0
+      ? `<b class="mono" style="color:${{r.vDrain >= 50 ? '#34D399' : 'var(--text)'}};">${{r.vDrain}}</b><span class="meta">/ч</span>`
+      : `<span class="meta">0</span>`;
+    const wallHtml = r.wallQty !== null
+      ? `<span class="mono">${{r.wallQty}}</span><span class="meta"> / ${{r.totalDepth ?? r.wallQty}} (${{fmtHoursTTC(r.ttcHours)}})</span>`
+      : "—";
+    const dipsHtml = (r.dipsTotal > 0 || r.winRate !== null)
+      ? `<span class="mono" style="color:#FBBF24;">${{r.dipsTotal}}</span>${{r.winRate !== null ? ` <span class="mono" style="color:#38BDF8;font-size:11px;">· ${{r.winRate}}%</span>` : ""}}`
+      : `<span class="meta">—</span>`;
+    const craftHtml = r.is_craftable && r.liveCraftProfit !== null
+      ? `<span class="${{r.liveCraftProfit > 0 ? 'pos' : 'neg'}}">${{fmtCoinsHtml(r.liveCraftProfit)}}</span>`
+      : `<span class="meta">—</span>`;
+    const selCls = selectedLiveId === r.item_id ? "selected-row" : "";
+    return `
+      <tr data-lid="${{r.item_id}}" class="${{selCls}}" style="cursor:pointer;">
+        <td><button class="fav-btn ${{isFav ? 'is-fav' : ''}}" data-lfav="${{r.item_id}}" title="В избранное">★</button></td>
+        <td><span class="item-cell">${{iconTag}}<span class="item-name-txt ${{qCls}}">${{r.name_ru}}</span><button class="copy-btn" data-lcopy="${{r.name_ru.replace(/"/g, '&quot;')}}" title="Копировать название"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></span></td>
+        <td class="mono num"><span class="${{ageObj.cls}}">${{ageObj.txt}}</span> <span class="meta">(${{r.scans}})</span></td>
+        <td class="mono num">${{p1Html}}</td>
+        <td class="mono num">${{p2Html}}</td>
+        <td class="num">${{apiHtml}}</td>
+        <td class="num">${{drainHtml}}</td>
+        <td class="mono num" style="color:var(--muted);">${{r.turnoverCopper > 0 ? fmtCoinsHtml(r.turnoverCopper) : '—'}}</td>
+        <td class="num">${{clsBadgeHtml(r.cls)}}</td>
+        <td class="num">${{wallHtml}}</td>
+        <td class="mono num" style="color:var(--muted);">${{r.resetCost15 > 0 ? fmtCoinsHtml(r.resetCost15) : '—'}}</td>
+        <td class="num">${{dipsHtml}}</td>
+        <td class="num">${{craftHtml}}</td>
+      </tr>
+    `;
+  }}).join("");
+
+  tbody.querySelectorAll("[data-lfav]").forEach(btn => {{
+    btn.addEventListener("click", e => {{
+      e.stopPropagation();
+      const id = Number(btn.dataset.lfav);
+      if (FAVORITES.has(id)) FAVORITES.delete(id);
+      else FAVORITES.add(id);
+      saveFavorites();
+      renderLiveScanView();
+    }});
+  }});
+  tbody.querySelectorAll("[data-lcopy]").forEach(btn => {{
+    btn.addEventListener("click", e => {{
+      e.stopPropagation();
+      navigator.clipboard?.writeText(btn.dataset.lcopy);
+      const t = document.getElementById("toast");
+      t.textContent = `Скопировано: ${{btn.dataset.lcopy}}`;
+      t.classList.add("show");
+      setTimeout(() => t.classList.remove("show"), 1600);
+    }});
+  }});
+  tbody.querySelectorAll("tr[data-lid]").forEach(tr => {{
+    tr.addEventListener("click", () => {{
+      tbody.querySelectorAll("tr.selected-row").forEach(x => x.classList.remove("selected-row"));
+      tr.classList.add("selected-row");
+      const found = LIVE_ROWS.find(x => String(x.item_id) === tr.dataset.lid);
+      if (found) drawLiveInspector(found);
+    }});
+  }});
+
+  const currentSel = filtered.find(x => x.item_id === selectedLiveId) || filtered[0];
+  if (currentSel) {{
+    tbody.querySelector(`tr[data-lid="${{currentSel.item_id}}"]`)?.classList.add("selected-row");
+    drawLiveInspector(currentSel);
+  }}
+}}
+
+function applyTelemetryPayload(payload, sourceLabel) {{
+  if (!payload || !payload.items || typeof payload.items !== "object") return false;
+  livePayloadMeta = payload;
+  const liveItems = payload.items || {{}};
+  const salesByName = payload.salesByName || {{}};
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  // Reset baseline before applying overlay
+  for (const it of ITEMS) {{
+    it._live = null;
+    it._sale = null;
+    it.current_min = it._orig_min;
+    it.craft_cost = it._orig_craft_cost;
+    it.craft_profit = it._orig_craft_profit;
+    it.roi = it._orig_roi;
+    it.roi_fmt = it._orig_roi_fmt;
+  }}
+
+  let matchedP1 = 0;
+  for (const it of ITEMS) {{
+    const lv = liveItems[String(it.item_id)];
+    if (lv) {{
+      it._live = lv;
+      if (lv.p1 > 0) {{
+        it._api_min = it._orig_min;
+        it.current_min = lv.p1;
+        matchedP1++;
+      }}
+    }}
+    const sale = salesByName[it.name_ru];
+    if (sale && sale.qty > 0) it._sale = sale;
+  }}
+
+  // Recompute craft costs across ITEMS using LIVE reagent prices when available
+  for (const it of ITEMS) {{
+    if (it.is_craftable && Array.isArray(it.r_list) && it.r_list.length > 0) {{
+      let sumC = 0, ok = true;
+      for (const [rid, rqty] of it.r_list) {{
+        const lvR = liveItems[String(rid)];
+        const rItem = ITEMS_BY_ID.get(Number(rid));
+        const unitP = (lvR && lvR.p1 > 0) ? lvR.p1 : (rItem ? rItem._orig_min : null);
+        if (unitP === null || unitP === undefined) {{ ok = false; break; }}
+        sumC += unitP * rqty;
+      }}
+      if (ok) {{
+        it.craft_cost = Math.floor(sumC / Math.max(1, it.out_qty || 1));
+      }}
+      if (it.craft_cost > 0 && it.current_min > 0) {{
+        const profit = Math.floor(it.current_min * 0.95) - it.craft_cost;
+        it.craft_profit = profit;
+        const roi = (profit / it.craft_cost) * 100;
+        it.roi = Math.round(roi * 10) / 10;
+        it.roi_fmt = (roi >= 0 ? "+" : "") + Math.round(roi) + "%";
+      }}
+    }}
+  }}
+
+  // Build dedicated LIVE_ROWS for every item scanned in-game (even if absent from hourly snapshot!)
+  const rows = [];
+  for (const [idStr, lv] of Object.entries(liveItems)) {{
+    const iid = Number(idStr);
+    if (!Number.isFinite(iid) || iid <= 0 || !lv || typeof lv !== "object") continue;
+    const baseIt = ITEMS_BY_ID.get(iid);
+    const ext = EXTRA_CATALOG[idStr];
+    const name_ru = baseIt ? baseIt.name_ru : (ext ? ext[0] : `Предмет #${{iid}}`);
+    const icon = baseIt ? baseIt.icon : (ext && ext[1] ? ext[1] : null);
+    const quality = baseIt ? baseIt.quality : (ext ? ext[2] : "COMMON");
+    const group = baseIt ? baseIt.group : (ext ? ext[3] : "Игровой скан");
+    const p1 = lv.p1 > 0 ? lv.p1 : null;
+    const q1 = lv.q1 !== undefined ? lv.q1 : null;
+    const p2 = lv.p2 > 0 ? lv.p2 : p1;
+    const avgFloor = lv.avgFloor > 0 ? lv.avgFloor : null;
+    const anchor = p2 || p1 || avgFloor || 0;
+    const spreadPct = lv.spreadPct !== undefined ? Number(lv.spreadPct) : ((p1 > 0 && p2 > p1) ? (((p2 - p1) / p1) * 100) : 0);
+    const apiMin = baseIt ? baseIt._orig_min : null;
+    const apiDeltaPct = (p1 > 0 && apiMin > 0) ? (((p1 - apiMin) / apiMin) * 100) : null;
+    const vDrain = lv.vDrain ? Number(lv.vDrain) : 0;
+    const turnoverCopper = (vDrain > 0 && anchor > 0) ? Math.round(vDrain * anchor) : 0;
+    const wallQty = lv.wallQty !== undefined ? Number(lv.wallQty) : null;
+    const ttcHours = (wallQty !== null && wallQty > 0 && vDrain >= 0.5) ? (wallQty / vDrain) : null;
+    const ageSec = lv.updatedAt > 0 ? Math.max(0, nowSec - Number(lv.updatedAt)) : (lv.ageSec !== undefined ? Number(lv.ageSec) : null);
+    const dipsTotal = Math.max(Number(lv.dipCount || 0), Number(lv.dips || 0));
+
+    let liveCraftCost = null, liveCraftProfit = null, liveCraftRoi = null, liveReagCount = 0, totalReagCount = 0, reagBreakdownHtml = "";
+    if (baseIt && baseIt.is_craftable && Array.isArray(baseIt.r_list) && baseIt.r_list.length > 0) {{
+      totalReagCount = baseIt.r_list.length;
+      let sumC = 0, ok = true;
+      const bParts = [];
+      for (const [rid, rqty] of baseIt.r_list) {{
+        const lvR = liveItems[String(rid)];
+        const rObj = ITEMS_BY_ID.get(Number(rid));
+        const rExt = EXTRA_CATALOG[String(rid)];
+        const rName = rObj ? rObj.name_ru : (rExt ? rExt[0] : `#${{rid}}`);
+        const isLv = Boolean(lvR && lvR.p1 > 0);
+        if (isLv) liveReagCount++;
+        const uP = isLv ? lvR.p1 : (rObj ? rObj._orig_min : null);
+        if (uP === null || uP === undefined) {{ ok = false; bParts.push(`${{rqty}}× ${{rName}} (?)`); }}
+        else {{
+          sumC += uP * rqty;
+          bParts.push(`${{rqty}}× ${{rName}} (${{fmtCopper(uP)}}${{isLv ? ' <b style="color:#34D399;">LIVE</b>' : ''}})`);
+        }}
+      }}
+      reagBreakdownHtml = bParts.join(", ");
+      if (ok) {{
+        liveCraftCost = Math.floor(sumC / Math.max(1, baseIt.out_qty || 1));
+        const sellRef = p1 || apiMin;
+        if (sellRef > 0) {{
+          liveCraftProfit = Math.floor(sellRef * 0.95) - liveCraftCost;
+          liveCraftRoi = liveCraftCost > 0 ? ((liveCraftProfit / liveCraftCost) * 100) : null;
+        }}
+      }}
+    }}
+
+    rows.push({{
+      item_id: iid,
+      name_ru,
+      icon,
+      quality,
+      group,
+      is_craftable: Boolean(baseIt && baseIt.is_craftable),
+      profession: baseIt ? baseIt.profession : "—",
+      reagents: baseIt ? baseIt.reagents : "—",
+      p1,
+      q1,
+      p2,
+      avgFloor,
+      spreadPct,
+      apiMin,
+      apiDeltaPct,
+      vDrain,
+      turnoverCopper,
+      cls: lv.cls !== undefined ? Number(lv.cls) : null,
+      sniperScore: lv.sniperScore !== undefined ? Number(lv.sniperScore) : null,
+      confidence: lv.confidence !== undefined ? Number(lv.confidence) : null,
+      wallQty,
+      wall10Qty: lv.wall10Qty !== undefined ? Number(lv.wall10Qty) : null,
+      wall15Qty: lv.wall15Qty !== undefined ? Number(lv.wall15Qty) : null,
+      totalDepth: lv.totalDepth !== undefined ? Number(lv.totalDepth) : null,
+      resetCost15: lv.resetCost15 > 0 ? Number(lv.resetCost15) : null,
+      ttcHours,
+      dipsTotal,
+      dipDepthAvg: lv.dipDepthAvg || null,
+      dipDurAvg: lv.dipDurAvg || null,
+      reboundRatio: lv.reboundRatio || null,
+      winRate: lv.winRate !== undefined ? Number(lv.winRate) : null,
+      attempts: Number(lv.attempts || 0),
+      scans: Number(lv.scans || 0),
+      ageSec,
+      sale: salesByName[name_ru] || null,
+      liveCraftCost,
+      liveCraftProfit,
+      liveCraftRoi,
+      liveReagCount,
+      totalReagCount,
+      reagBreakdownHtml
+    }});
+  }}
+
+  LIVE_ROWS = rows;
+  const totalScanned = rows.length;
+  const navCnt = document.getElementById("navLiveScanCount");
+  const tabCnt = document.getElementById("tabLiveScanCount");
+  const liveCnt = document.getElementById("liveCount");
+  const liveBtn = document.getElementById("onlyLiveBtn");
+  const badge = document.getElementById("addonLiveBadge");
+  const srcBadge = document.getElementById("liveSourceBadge");
+
+  if (navCnt) navCnt.textContent = String(totalScanned);
+  if (tabCnt) tabCnt.textContent = String(totalScanned);
+  if (liveCnt) liveCnt.textContent = String(matchedP1);
+  if (liveBtn && matchedP1 > 0) liveBtn.style.display = "inline-flex";
+
+  const ageTxt = (() => {{
+    if (!payload.updated_ts) return "активно";
+    const ageMin = Math.max(0, Math.floor((Date.now() / 1000 - payload.updated_ts) / 60));
+    return ageMin < 1 ? "только что" : ageMin < 60 ? `${{ageMin}}м назад` : `${{Math.floor(ageMin / 60)}}ч назад`;
+  }})();
+
+  if (srcBadge) {{
+    srcBadge.textContent = `${{sourceLabel}} · ${{totalScanned}} поз. · ${{ageTxt}}`;
+  }}
+  if (badge && totalScanned > 0) {{
+    badge.innerHTML = `<span class="live-dot" style="background:#34D399;box-shadow:0 0 8px #34D399;"></span><span class="mono">ИГРОВОЙ СКАН · ${{totalScanned}} поз. · ${{ageTxt}}</span>`;
+    badge.style.display = "inline-flex";
+  }}
+
+  if (currentView === "live_scan") {{
+    applyViewVisibility();
+    renderLiveScanView();
+  }} else {{
+    renderTable();
+    if (window._activeInspectorItem) drawDynamicsChart(window._activeInspectorItem);
+  }}
+  return true;
+}}
+
+function parseRawTelemetryString(rawTxt) {{
+  if (!rawTxt || typeof rawTxt !== "string") return null;
+  let clean = rawTxt.trim();
+  if (clean.startsWith("GB_LIVE_V2:")) clean = clean.slice("GB_LIVE_V2:".length).trim();
+  const parsed = JSON.parse(clean);
+  if (!parsed || typeof parsed !== "object" || !parsed.items || typeof parsed.items !== "object") {{
+    throw new Error("Некорректный формат пакета телеметрии");
+  }}
+  return parsed;
+}}
+
 document.querySelectorAll("th.sortable").forEach(th => {{
   th.addEventListener("click", () => {{
     const key = th.dataset.sort;
@@ -1744,17 +3155,27 @@ document.querySelectorAll("th.sortable").forEach(th => {{
       sortKey = key;
       sortDir = (key === "name_ru" || key === "group" || key === "reagents") ? 1 : -1;
     }}
-    document.querySelectorAll(".quick-pill[data-id], .dt-bar-row[data-id]").forEach(el => {{
-  el.addEventListener("click", () => {{
-    const found = ITEMS.find(x => String(x.item_id) === el.dataset.id);
-    if (found) {{
-      drawDynamicsChart(found);
-      document.getElementById("inspectorSection").scrollIntoView({{ behavior: "smooth", block: "nearest" }});
-    }}
+    renderTable();
   }});
 }});
 
-renderTable();
+document.querySelectorAll("th.live-sortable").forEach(th => {{
+  th.addEventListener("click", () => {{
+    const key = th.dataset.lsort;
+    if (liveSortKey === key) liveSortDir = -liveSortDir;
+    else {{
+      liveSortKey = key;
+      liveSortDir = (key === "name_ru" || key === "ageSec") ? 1 : -1;
+    }}
+    renderLiveScanView();
+  }});
+}});
+
+document.querySelectorAll("#liveFilterBar .btn[data-lfilter]").forEach(btn => {{
+  btn.addEventListener("click", () => {{
+    liveFilterMode = btn.dataset.lfilter;
+    document.querySelectorAll("#liveFilterBar .btn[data-lfilter]").forEach(b => b.classList.toggle("active", b === btn));
+    renderLiveScanView();
   }});
 }});
 
@@ -1768,14 +3189,20 @@ function setActiveView(view, titleText) {{
   document.querySelectorAll(".prof-tab[data-view]").forEach(x => x.classList.toggle("active", x.dataset.view === view));
   if (titleText) document.getElementById("viewTitle").textContent = titleText;
   renderLimit = 200;
-  renderTable();
+  if (currentView === "live_scan") {{
+    applyViewVisibility();
+    saveFavorites();
+    renderLiveScanView();
+  }} else {{
+    renderTable();
+  }}
 }}
 
 document.querySelectorAll(".nav-btn[data-view]").forEach(btn => {{
   btn.addEventListener("click", () => setActiveView(btn.dataset.view, btn.querySelector(".nav-left").textContent.trim()));
 }});
 document.querySelectorAll(".prof-tab[data-view]").forEach(tab => {{
-  tab.addEventListener("click", () => setActiveView(tab.dataset.view, tab.textContent.replace(/\d+$/, "").trim()));
+  tab.addEventListener("click", () => setActiveView(tab.dataset.view, tab.textContent.replace(/●/g, "").replace(/\d+$/, "").trim()));
 }});
 (() => {{
   const tabsEl = document.getElementById("profTabs");
@@ -1826,61 +3253,33 @@ document.getElementById("exportAddonBtn").addEventListener("click", () => {{
   setTimeout(() => t.classList.remove("show"), 2200);
 }});
 
-document.getElementById("loadMoreBtn").addEventListener("click", () => {{ renderLimit += 200; document.querySelectorAll(".quick-pill[data-id], .dt-bar-row[data-id]").forEach(el => {{
-  el.addEventListener("click", () => {{
-    const found = ITEMS.find(x => String(x.item_id) === el.dataset.id);
-    if (found) {{
-      drawDynamicsChart(found);
-      document.getElementById("inspectorSection").scrollIntoView({{ behavior: "smooth", block: "nearest" }});
-    }}
+document.getElementById("liveExportSniperBtn")?.addEventListener("click", () => {{
+  const candidates = LIVE_ROWS.filter(r => (r.p2 || r.p1 || r.avgFloor) > 0 && (r.vDrain >= 5 || r.dipsTotal > 0 || FAVORITES.has(r.item_id)))
+    .sort((a, b) => (b.turnoverCopper - a.turnoverCopper) || (b.dipsTotal - a.dipsTotal))
+    .slice(0, 50);
+  const pairs = candidates.map(r => {{
+    const floor = r.p2 || r.avgFloor || r.p1;
+    const cap = Math.max(1, Math.floor(floor * 0.82));
+    return `${{r.item_id}}=${{cap}}`;
   }});
+  const out = `# GoblinBroker:Forever\n` + pairs.join(";");
+  navigator.clipboard?.writeText(out);
+  const t = document.getElementById("toast");
+  t.textContent = `Скопировано ${{pairs.length}} снайпер-лимитов (82% от живого пола)!`;
+  t.classList.add("show");
+  setTimeout(() => t.classList.remove("show"), 2200);
 }});
 
-renderTable(); }});
-document.getElementById("onlyCraftableBtn").addEventListener("click", e => {{ onlyCraftable = !onlyCraftable; e.target.classList.toggle("active", onlyCraftable); renderLimit = 200; document.querySelectorAll(".quick-pill[data-id], .dt-bar-row[data-id]").forEach(el => {{
-  el.addEventListener("click", () => {{
-    const found = ITEMS.find(x => String(x.item_id) === el.dataset.id);
-    if (found) {{
-      drawDynamicsChart(found);
-      document.getElementById("inspectorSection").scrollIntoView({{ behavior: "smooth", block: "nearest" }});
-    }}
-  }});
+document.getElementById("loadMoreBtn").addEventListener("click", () => {{ renderLimit += 200; renderTable(); }});
+document.getElementById("onlyCraftableBtn").addEventListener("click", e => {{ onlyCraftable = !onlyCraftable; e.target.classList.toggle("active", onlyCraftable); renderLimit = 200; renderTable(); }});
+document.getElementById("onlySignalsBtn").addEventListener("click", e => {{ onlySignals = !onlySignals; e.target.classList.toggle("active", onlySignals); renderLimit = 200; renderTable(); }});
+document.getElementById("onlyProfitBtn").addEventListener("click", e => {{ onlyProfit = !onlyProfit; e.target.classList.toggle("active", onlyProfit); renderLimit = 200; renderTable(); }});
+document.getElementById("searchBox").addEventListener("input", e => {{
+  currentQuery = e.target.value.trim().toLowerCase();
+  renderLimit = 200;
+  if (currentView === "live_scan") renderLiveScanView();
+  else renderTable();
 }});
-
-renderTable(); }});
-document.getElementById("onlySignalsBtn").addEventListener("click", e => {{ onlySignals = !onlySignals; e.target.classList.toggle("active", onlySignals); renderLimit = 200; document.querySelectorAll(".quick-pill[data-id], .dt-bar-row[data-id]").forEach(el => {{
-  el.addEventListener("click", () => {{
-    const found = ITEMS.find(x => String(x.item_id) === el.dataset.id);
-    if (found) {{
-      drawDynamicsChart(found);
-      document.getElementById("inspectorSection").scrollIntoView({{ behavior: "smooth", block: "nearest" }});
-    }}
-  }});
-}});
-
-renderTable(); }});
-document.getElementById("onlyProfitBtn").addEventListener("click", e => {{ onlyProfit = !onlyProfit; e.target.classList.toggle("active", onlyProfit); renderLimit = 200; document.querySelectorAll(".quick-pill[data-id], .dt-bar-row[data-id]").forEach(el => {{
-  el.addEventListener("click", () => {{
-    const found = ITEMS.find(x => String(x.item_id) === el.dataset.id);
-    if (found) {{
-      drawDynamicsChart(found);
-      document.getElementById("inspectorSection").scrollIntoView({{ behavior: "smooth", block: "nearest" }});
-    }}
-  }});
-}});
-
-renderTable(); }});
-document.getElementById("searchBox").addEventListener("input", e => {{ currentQuery = e.target.value.trim().toLowerCase(); renderLimit = 200; document.querySelectorAll(".quick-pill[data-id], .dt-bar-row[data-id]").forEach(el => {{
-  el.addEventListener("click", () => {{
-    const found = ITEMS.find(x => String(x.item_id) === el.dataset.id);
-    if (found) {{
-      drawDynamicsChart(found);
-      document.getElementById("inspectorSection").scrollIntoView({{ behavior: "smooth", block: "nearest" }});
-    }}
-  }});
-}});
-
-renderTable(); }});
 document.addEventListener("keydown", e => {{
   if ((e.key === "/" || (e.ctrlKey && e.key.toLowerCase() === "k")) && document.activeElement !== document.getElementById("searchBox")) {{
     e.preventDefault();
@@ -1897,18 +3296,62 @@ document.querySelectorAll(".quick-pill[data-id], .dt-bar-row[data-id]").forEach(
   }});
 }});
 
+document.querySelectorAll("#chartRangeGroup .seg-btn[data-crange]").forEach(btn => {{
+  btn.addEventListener("click", () => {{
+    chartRangeHours = Number(btn.dataset.crange) || 0;
+    document.querySelectorAll("#chartRangeGroup .seg-btn").forEach(b => b.classList.toggle("active", b === btn));
+    if (window._activeInspectorItem) drawDynamicsChart(window._activeInspectorItem);
+  }});
+}});
+document.querySelectorAll("#chartModeGroup .seg-btn[data-cmode]").forEach(btn => {{
+  btn.addEventListener("click", () => {{
+    chartDisplayMode = btn.dataset.cmode || "auto";
+    document.querySelectorAll("#chartModeGroup .seg-btn").forEach(b => b.classList.toggle("active", b === btn));
+    if (window._activeInspectorItem) drawDynamicsChart(window._activeInspectorItem);
+  }});
+}});
+document.getElementById("chartClipBtn")?.addEventListener("click", e => {{
+  chartClipOutliers = !chartClipOutliers;
+  e.currentTarget.classList.toggle("active", chartClipOutliers);
+  if (window._activeInspectorItem) drawDynamicsChart(window._activeInspectorItem);
+}});
+
 renderTable();
 
 (function initLiveTelemetryOverlay() {{
-  if (!location.protocol.startsWith("http")) return;
   let lastTs = 0;
+  const SESSION_LIVE_KEY = "gb_live_manual_payload_v2";
   const LIVE_ENDPOINTS = [
     "https://goblin-broker-telemetry.d-remesnik-au.workers.dev/live_telemetry.json",
     "./live_telemetry.json"
   ];
-  const pullLive = async () => {{
+
+  // 1. Seed immediately from embedded local build snapshot or sessionStorage
+  try {{
+    const savedRaw = sessionStorage.getItem(SESSION_LIVE_KEY);
+    const savedParsed = savedRaw ? JSON.parse(savedRaw) : null;
+    if (savedParsed && savedParsed.items && (!INITIAL_LIVE_TELEMETRY || (savedParsed.updated_ts || 0) >= (INITIAL_LIVE_TELEMETRY.updated_ts || 0))) {{
+      lastTs = savedParsed.updated_ts || 0;
+      applyTelemetryPayload(savedParsed, "ИМПОРТ СЕССИИ");
+    }} else if (INITIAL_LIVE_TELEMETRY && INITIAL_LIVE_TELEMETRY.items) {{
+      lastTs = INITIAL_LIVE_TELEMETRY.updated_ts || 0;
+      applyTelemetryPayload(INITIAL_LIVE_TELEMETRY, "ЛОКАЛЬНЫЙ СНИМОК");
+    }}
+  }} catch (_e) {{}}
+
+  const pullLive = async (forceToast) => {{
+    if (!location.protocol.startsWith("http")) {{
+      if (forceToast) {{
+        const t = document.getElementById("toast");
+        t.textContent = "При локальном открытии (file://) используйте «📋 Вставить GB_LIVE_V2» или «📂 Загрузить JSON»";
+        t.classList.add("show");
+        setTimeout(() => t.classList.remove("show"), 2800);
+      }}
+      return;
+    }}
     try {{
       let payload = null;
+      let usedCloud = false;
       for (const ep of LIVE_ENDPOINTS) {{
         try {{
           const res = await fetch(ep + "?_cb=" + Date.now(), {{ cache: "no-store" }});
@@ -1916,78 +3359,115 @@ renderTable();
           const data = await res.json();
           if (data && data.items && Object.keys(data.items).length > 0) {{
             payload = data;
+            usedCloud = ep.startsWith("https://");
             break;
           }}
         }} catch (_) {{}}
       }}
       if (!payload || !payload.items) return;
-      if (payload.updated_ts && payload.updated_ts === lastTs) return;
-      lastTs = payload.updated_ts || Date.now();
-
-      const liveItems = payload.items || {{}};
-      const salesByName = payload.salesByName || {{}};
-      let matched = 0;
-
-      for (const it of ITEMS) {{
-        const lv = liveItems[String(it.item_id)];
-        if (lv) {{
-          it._live = lv;
-          if (lv.p1 > 0) {{
-            if (it._api_min == null) it._api_min = it.current_min;
-            it.current_min = lv.p1;
-            if (it.is_craftable && it.craft_cost > 0) {{
-              const profit = Math.floor(lv.p1 * 0.95) - it.craft_cost;
-              it.craft_profit = profit;
-              const roi = (profit / it.craft_cost) * 100;
-              it.roi = Math.round(roi * 10) / 10;
-              it.roi_fmt = (roi >= 0 ? "+" : "") + Math.round(roi) + "%";
-            }}
-            matched++;
-          }}
-        }}
-        const sale = salesByName[it.name_ru];
-        if (sale && sale.avgSellNet > 0) {{
-          it._sale = sale;
-        }}
-      }}
-
-      const badge = document.getElementById("addonLiveBadge");
-      const liveBtn = document.getElementById("onlyLiveBtn");
-      const liveCnt = document.getElementById("liveCount");
-      if (liveCnt) liveCnt.textContent = String(matched);
-      if (liveBtn && matched > 0) liveBtn.style.display = "inline-flex";
-      if (badge && payload.updated_ts) {{
-        const ageMin = Math.max(0, Math.floor((Date.now() / 1000 - payload.updated_ts) / 60));
-        const ageTxt = ageMin < 1 ? "только что" : ageMin < 60 ? `${{ageMin}}м назад` : `${{Math.floor(ageMin / 60)}}ч назад`;
-        badge.innerHTML = `<span class="live-dot" style="background:#34D399;box-shadow:0 0 8px #34D399;"></span><span class="mono">ADDON LIVE · ${{matched}} поз. · ${{ageTxt}}</span>`;
-        badge.style.display = "inline-flex";
-      }}
-
-      renderTable();
-      if (window._activeInspectorItem) {{
-        drawDynamicsChart(window._activeInspectorItem);
+      if (!forceToast && payload.updated_ts && payload.updated_ts < lastTs) return;
+      if (!forceToast && payload.updated_ts && payload.updated_ts === lastTs && LIVE_ROWS.length > 0) return;
+      lastTs = payload.updated_ts || Math.floor(Date.now() / 1000);
+      applyTelemetryPayload(payload, usedCloud ? "CLOUDFLARE LIVE" : "LIVE JSON");
+      if (forceToast) {{
+        const t = document.getElementById("toast");
+        t.textContent = `Обновлено: ${{Object.keys(payload.items).length}} позиций из облачной телеметрии!`;
+        t.classList.add("show");
+        setTimeout(() => t.classList.remove("show"), 2200);
       }}
     }} catch (_e) {{}}
   }};
 
-  const toggleLiveFilter = (scrollToTable) => {{
+  document.getElementById("onlyLiveBtn")?.addEventListener("click", () => {{
     onlyLive = !onlyLive;
-    const btn = document.getElementById("onlyLiveBtn");
-    if (btn) btn.classList.toggle("active", onlyLive);
-    if (onlyLive && currentView !== "ALL" && currentView !== "overview") {{
-      currentView = "ALL";
-    }}
+    document.getElementById("onlyLiveBtn")?.classList.toggle("active", onlyLive);
+    if (onlyLive && currentView !== "ALL" && currentView !== "overview") currentView = "ALL";
     renderLimit = 200;
     renderTable();
-    if (scrollToTable) {{
-      document.getElementById("explorerSection")?.scrollIntoView({{ behavior: "smooth", block: "start" }});
-    }}
-  }};
-  document.getElementById("onlyLiveBtn")?.addEventListener("click", () => toggleLiveFilter(false));
-  document.getElementById("addonLiveBadge")?.addEventListener("click", () => toggleLiveFilter(true));
+  }});
+  document.getElementById("addonLiveBadge")?.addEventListener("click", () => {{
+    setActiveView("live_scan", "Игровой скан (LIVE)");
+  }});
+  document.getElementById("liveRefreshCloudBtn")?.addEventListener("click", () => pullLive(true));
 
-  pullLive();
-  setInterval(pullLive, 60000);
+  // Paste modal & clipboard import (GB_LIVE_V2:... or raw JSON)
+  const modal = document.getElementById("pasteModalBackdrop");
+  const modalInput = document.getElementById("pasteModalInput");
+  const closeModal = () => modal?.classList.remove("open");
+  document.getElementById("pasteModalCloseBtn")?.addEventListener("click", closeModal);
+  document.getElementById("pasteModalCancelBtn")?.addEventListener("click", closeModal);
+  modal?.addEventListener("click", e => {{ if (e.target === modal) closeModal(); }});
+
+  document.getElementById("livePasteBtn")?.addEventListener("click", async () => {{
+    if (navigator.clipboard && navigator.clipboard.readText) {{
+      try {{
+        const clipTxt = await navigator.clipboard.readText();
+        if (clipTxt && (clipTxt.trim().startsWith("GB_LIVE_V2:") || clipTxt.trim().startsWith("{{"))) {{
+          const parsed = parseRawTelemetryString(clipTxt);
+          lastTs = parsed.updated_ts || Math.floor(Date.now() / 1000);
+          try {{ sessionStorage.setItem(SESSION_LIVE_KEY, JSON.stringify(parsed)); }} catch (_e) {{}}
+          applyTelemetryPayload(parsed, "БУФЕР CTRL+C");
+          const t = document.getElementById("toast");
+          t.textContent = `Импортировано ${{Object.keys(parsed.items).length}} позиций прямо из буфера обмена!`;
+          t.classList.add("show");
+          setTimeout(() => t.classList.remove("show"), 2400);
+          return;
+        }}
+      }} catch (_e) {{}}
+    }}
+    if (modalInput) modalInput.value = "";
+    modal?.classList.add("open");
+    setTimeout(() => modalInput?.focus(), 40);
+  }});
+
+  document.getElementById("pasteModalApplyBtn")?.addEventListener("click", () => {{
+    try {{
+      const parsed = parseRawTelemetryString(modalInput?.value || "");
+      lastTs = parsed.updated_ts || Math.floor(Date.now() / 1000);
+      try {{ sessionStorage.setItem(SESSION_LIVE_KEY, JSON.stringify(parsed)); }} catch (_e) {{}}
+      applyTelemetryPayload(parsed, "БУФЕР CTRL+C");
+      closeModal();
+      const t = document.getElementById("toast");
+      t.textContent = `Успешно загружено ${{Object.keys(parsed.items).length}} позиций из пакета!`;
+      t.classList.add("show");
+      setTimeout(() => t.classList.remove("show"), 2400);
+    }} catch (err) {{
+      const t = document.getElementById("toast");
+      t.textContent = "Ошибка разбора JSON / GB_LIVE_V2 — проверьте скопированную строку";
+      t.classList.add("show");
+      setTimeout(() => t.classList.remove("show"), 2600);
+    }}
+  }});
+
+  document.getElementById("liveFileInput")?.addEventListener("change", e => {{
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {{
+      try {{
+        const parsed = parseRawTelemetryString(String(reader.result || ""));
+        lastTs = parsed.updated_ts || Math.floor(Date.now() / 1000);
+        try {{ sessionStorage.setItem(SESSION_LIVE_KEY, JSON.stringify(parsed)); }} catch (_e) {{}}
+        applyTelemetryPayload(parsed, "ФАЙЛ JSON");
+        const t = document.getElementById("toast");
+        t.textContent = `Загружен файл ${{file.name}} (${{Object.keys(parsed.items).length}} поз.)!`;
+        t.classList.add("show");
+        setTimeout(() => t.classList.remove("show"), 2400);
+      }} catch (_err) {{
+        const t = document.getElementById("toast");
+        t.textContent = "Не удалось прочитать JSON телеметрии";
+        t.classList.add("show");
+        setTimeout(() => t.classList.remove("show"), 2400);
+      }}
+      e.target.value = "";
+    }};
+    reader.readAsText(file, "utf-8");
+  }});
+
+  if (location.protocol.startsWith("http")) {{
+    pullLive(false);
+    setInterval(() => pullLive(false), 60000);
+  }}
 }})();
 
 if (location.protocol.startsWith("http")) {{
@@ -2023,8 +3503,17 @@ def generate_dashboard_file(
 ) -> Path:
     """Build current snapshot analytics and overwrite self-contained HTML dashboard."""
     data = build_dashboard_data(conn, house_id=house_id, hours_back=hours_back)
-    html_text = render_dashboard_html(data)
     out = Path(output_path)
+    for cand in (out.parent / "live_telemetry.json", Path("data/live_telemetry.json")):
+        if cand.is_file():
+            try:
+                parsed_live = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(parsed_live, dict) and isinstance(parsed_live.get("items"), dict):
+                    data["initial_live"] = parsed_live
+                    break
+            except Exception:
+                pass
+    html_text = render_dashboard_html(data)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html_text, encoding="utf-8")
     return out
