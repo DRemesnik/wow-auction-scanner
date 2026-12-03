@@ -1,0 +1,104 @@
+name: Publish Addon Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag name to publish (e.g. v3.2.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine tag and build ForeverSniper zip
+        id: build
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          ZIP_NAME="ForeverSniper-${TAG}.zip"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+          (cd addon && zip -r "../${ZIP_NAME}" ForeverSniper)
+          ls -lh "${ZIP_NAME}"
+
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          TAG: ${{ steps.build.outputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+
+          tag = os.environ["TAG"].lstrip("vV")
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[{re.escape(tag)}[^\]]*\][^\n]*\n(.*?)(?=\n## \[|\Z)", text, re.M | re.S)
+          notes = m.group(1).strip() if m else f"Release {os.environ['TAG']}"
+          notes += "\n\n> **Важно:** после обновления через GoblinBrokerDesktop.exe полностью перезапустите WoW (выйти и зайти снова), если в релизе добавлены новые файлы."
+          pathlib.Path("release_notes.md").write_text(notes, encoding="utf-8")
+          print(notes[:400])
+          PY
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.build.outputs.tag }}
+          ZIP_NAME: ${{ steps.build.outputs.zip_name }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ZIP_NAME}" --clobber
+            gh release edit "${TAG}" --title "Goblin Broker: Forever ${TAG}" --notes-file release_notes.md
+          else
+            gh release create "${TAG}" "${ZIP_NAME}" \
+              --title "Goblin Broker: Forever ${TAG}" \
+              --notes-file release_notes.md \
+              --latest
+          fi
+
+      - name: Notify Telegram (if configured)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TAG: ${{ steps.build.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "Telegram secrets not configured — skipping."
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, os, pathlib, urllib.request
+
+          token = os.environ["TELEGRAM_BOT_TOKEN"]
+          chat_id = os.environ["TELEGRAM_CHAT_ID"]
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+          body = pathlib.Path("release_notes.md").read_text(encoding="utf-8").strip()
+          if len(body) > 3200:
+              body = body[:3200].rstrip() + "\n..."
+          text = (
+              f"🔥 Вышел релиз Goblin Broker: Forever {tag}\n\n"
+              f"{body}\n\n"
+              f"📦 Скачать: https://github.com/{repo}/releases/tag/{tag}\n"
+              f"📊 Live-дэшборд: https://dremesnik.github.io/wow-auction-scanner/"
+          )
+          payload = json.dumps({"chat_id": chat_id, "text": text, "disable_web_page_preview": False}).encode("utf-8")
+          req = urllib.request.Request(
+              f"https://api.telegram.org/bot{token}/sendMessage",
+              data=payload,
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=15) as resp:
+              print("Telegram API:", resp.status)
+          PY
