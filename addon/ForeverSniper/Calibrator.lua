@@ -100,6 +100,21 @@ f._recordDealStat = function(deal, result, extraPrice)
   row.quoteMs = (deal.confirmAt and deal.quoteAt) and math.max(0, math.floor((deal.quoteAt - deal.confirmAt) * 1000 + 0.5)) or 0
   row.confReactMs = (deal.quoteAt and deal.confirmSentAt) and math.max(0, math.floor((deal.confirmSentAt - deal.quoteAt) * 1000 + 0.5)) or 0
   row.confRttMs = (deal.confirmSentAt and endT and endT >= deal.confirmSentAt) and math.max(0, math.floor((endT - deal.confirmSentAt) * 1000 + 0.5)) or 0
+
+  if ForeverSniperDB.chatRaceLog ~= false then
+    local col = (result == "WIN") and "|cff10b981" or ((result == "OVER_LIMIT") and "|cfff59e0b" or "|cfff43f5e")
+    local totMs = (deal.foundAt and endT and endT >= deal.foundAt) and math.floor((endT - deal.foundAt) * 1000 + 0.5)
+      or (row.reactMs + row.quoteMs + row.confReactMs + row.confRttMs)
+    local p = row.bid or 0
+    local pStr = string.format("%dg%02ds%02dc", math.floor(p / 10000), math.floor((p % 10000) / 100), p % 100)
+    local itemLabel = (deal.name and deal.name ~= "") and deal.name or ("#" .. tostring(row.id))
+    print(string.format(
+      "|cff38bdf8[GB Лог]|r %s%s|r %s x%d @%s | Старт:|cffffffff%dмс|r Quote:|cffffffff%dмс|r Подтв:|cffffffff%dмс|r Серв:|cffffffff%dмс|r | Всего:|cfff59e0b%dмс|r (RTT:%dмс Инт:%dмс)",
+      col, tostring(result), itemLabel, row.q, pStr,
+      row.reactMs, row.quoteMs, row.confReactMs, row.confRttMs,
+      totMs, row.scanRtt, row.intMs
+    ))
+  end
 end
 
 -- Live Online Auto-Calibrator: RFC 6298 (Jacobson/Karels) + Karn's Algorithm + AIMD + N-Iteration Epoch p90 Tuning

@@ -9,7 +9,7 @@ local state = NS.state
 -- (0% Ban Risk, 100% Read-Only)
 -- ============================================================================
 local TOP_K_TIERS = 20
-local MAX_MARKET_ITEMS = 250
+local MAX_MARKET_ITEMS = 450
 local FRESH_LIVE_SEC = 120    -- < 2m: LIVE
 local FRESH_OK_SEC   = 900    -- < 15m: Fresh
 local STALE_SECONDS  = 3600   -- >= 1h: Stale
@@ -20,22 +20,111 @@ local function EnsureMarketDB()
   return ForeverSniperDB.market
 end
 
--- Staleness-First Smart Scheduler: picks the oldest/unscanned item in pool first
--- so large lists (up to 100+ items) reach 100% fresh coverage as fast as possible
+local function EnsureCoverageDB()
+  ForeverSniperDB.coverage24h = ForeverSniperDB.coverage24h or {}
+  return ForeverSniperDB.coverage24h
+end
+
+-- Exponential adaptive scan quota based on GOLD market volume (p2 * depth), tiers & live drain:
+-- Filters out 1-copper arrows/bullets (volG < 25g) into Tier 0 so real gold markets get priority!
+-- Tier 0 (passive/junk: <5 qty, 1 tier, or <25g total AH value): 1 scan  (covered by FullScan)
+-- Tier 1 (niche: 25-149g value):                                 2 scans (confirm movement)
+-- Tier 2 (active: 150-599g value & 3+ tiers):                    5 scans (measure vDrain)
+-- Tier 3 (major: 600-2499g value & 4+ tiers or vDrain>=25):     12 scans (accurate vDrain & CLS)
+-- Tier 4 (top-tier: 2500g+ & 5+ tiers or vDrain>=80):           25 scans (deep tick telemetry)
+local function ComputeTargetScans(rec)
+  if not rec then return 1, 0 end
+  local depth = rec.totalDepth or rec.depth or 0
+  local tiers = rec.tiers or 1
+  local drain = rec.vDrain or 0
+  local price = rec.p2 or rec.p1 or 0
+  local volG = (price * depth) / 10000
+
+  if drain >= 80 or (volG >= 2500 and tiers >= 5 and depth >= 20) then
+    return 25, 4
+  elseif drain >= 25 or (volG >= 600 and tiers >= 4 and depth >= 15) then
+    return 12, 3
+  elseif volG >= 150 and tiers >= 3 and depth >= 10 then
+    return 5, 2
+  elseif volG >= 25 and tiers >= 2 and depth >= 5 then
+    return 2, 1
+  end
+  return 1, 0
+end
+NS.ComputeTargetScans = ComputeTargetScans
+
+-- Record UTC hour bucket (00..23) with exact timestamp for 24h day-cycle coverage
+local function RecordHourlyCoverage(nowSys, itemsCount, isFullScan)
+  if not nowSys or nowSys <= 0 then return end
+  local hrKey = (date and date("!%H", nowSys)) or "00"
+  local cov = EnsureCoverageDB()
+  local slot = cov[hrKey]
+  if not slot or type(slot) ~= "table" then
+    slot = { ts = nowSys, items = itemsCount or 0, fullScan = isFullScan and true or false }
+    cov[hrKey] = slot
+  else
+    slot.ts = nowSys
+    slot.items = math.max(slot.items or 0, itemsCount or 0)
+    if isFullScan then slot.fullScan = true end
+  end
+end
+NS.RecordHourlyCoverage = RecordHourlyCoverage
+
+-- Count how many unique hours of the 24h day have fresh scans (within last 24h / 7d)
+local function GetCoverage24h(nowSys)
+  local cov = EnsureCoverageDB()
+  local c24, c7d = 0, 0
+  local refNow = nowSys or (time and time() or 0)
+  for _, slot in pairs(cov) do
+    if type(slot) == "table" and (slot.ts or 0) > 0 then
+      local age = math.max(0, refNow - slot.ts)
+      if age <= 86400 then c24 = c24 + 1 end
+      if age <= 604800 then c7d = c7d + 1 end
+    end
+  end
+  return math.min(24, c24), math.min(24, c7d)
+end
+NS.GetCoverage24h = GetCoverage24h
+
+-- Adaptive Tiered Priority Scheduler:
+-- 1) Never wastes repeat queries on Tier 0 passive items (1 fresh scan is enough)
+-- 2) Prioritizes items below their adaptive targetScans quota (respecting >= 8s vDrain spacing)
+-- 3) Once quotas are met, cycles active Tier 1/2/3 markets for deeper vDrain/CLS & 24h hourly buckets
 NS.PickNextScannerItem = function(pool)
   if not pool or #pool == 0 then return nil, 0 end
   local db = EnsureMarketDB()
   local lastID = state.scanningItemID
-  local bestIdx, bestID, bestTs = nil, nil, nil
+  local nowSys = time and time() or 0
+  local bestIdx, bestID, bestScore = nil, nil, nil
 
   for i, id in ipairs(pool) do
     if #pool == 1 or id ~= lastID then
       local rec = db[id]
       local ts = (rec and rec.updatedAt) or 0
-      -- Give slight priority boost to completely unscanned items (scans == 0)
-      if not rec or (rec.scans or 0) == 0 then ts = -1 end
-      if not bestTs or ts < bestTs then
-        bestTs = ts
+      local age = (ts > 0 and nowSys > 0) and math.max(0, nowSys - ts) or 999999
+      local scans = (rec and rec.scans) or 0
+      local targetScans, tier = ComputeTargetScans(rec)
+
+      -- Priority score (lower = picked sooner):
+      -- Band 0 (-1e9): unscanned or stale (>15m) -> Stage 1 base coverage
+      -- Band 1 (-1e6): below adaptive targetScans (and age >= 8s for clean vDrain dt) -> Stage 2
+      -- Band 2 (0):    active Tier 1/2/3 polish & hourly updates -> Stage 3/4
+      -- Band 3 (+1e6): Tier 0 passive already fresh -> deprioritized strongly
+      local prio
+      if scans == 0 or age >= FRESH_OK_SEC then
+        prio = -1000000000 + ts
+      elseif scans < targetScans and age >= DRAIN_MIN_DT then
+        -- Proportional completion ratio so higher exponential tiers naturally get more scans without starving Tier 1/2
+        local ratio = scans / math.max(1, targetScans)
+        prio = -1000000 + math.floor(ratio * 100000) - (tier * 3000) - math.min(2500, age)
+      elseif tier >= 1 and age >= DRAIN_MIN_DT then
+        prio = -(tier * 2000) + ts
+      else
+        prio = 1000000 + ts
+      end
+
+      if not bestScore or prio < bestScore then
+        bestScore = prio
         bestIdx = i
         bestID = id
       end
@@ -278,6 +367,15 @@ local function UpdateMarketMetrics(itemID, p1, q1, p2, totalDepth, tiers, wallQt
   rec.cls = ComputeCLS(rec.vDrain or 0, rec.tiers, rec.spreadPct, rec.cri or 0, rec.wallQty)
   rec.sniperScore = ComputeSniperScore(rec)
   rec.confidence = ComputeConfidence(rec, nowSys)
+  local targetScans, tier = ComputeTargetScans(rec)
+  rec.targetScans = targetScans
+  rec.tier = tier
+  if nowSys and nowSys > 0 then
+    local hrKey = (date and date("!%H", nowSys)) or "00"
+    rec.byHour = rec.byHour or {}
+    rec.byHour[hrKey] = { p1 = p1, d = totalDepth or 0, v = rec.vDrain or 0, ts = nowSys }
+    RecordHourlyCoverage(nowSys, 1, false)
+  end
 end
 
 -- Called from COMMODITY_SEARCH_RESULTS_UPDATED
@@ -462,46 +560,118 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
   radarBox:SetBackdropBorderColor(1, 1, 1, 0.06)
   f._radarBox = radarBox
 
-  -- Quick Filter Bar: Default = "list" (active scan pool so user ALWAYS sees what they scan!)
+  -- Top-level 2-Tab Navigation (GLOBAL FIRST): [Весь рынок] | [Мой список] + [Сброс]
   local filterBar = CreateFrame("Frame", nil, radarBox)
-  filterBar:SetPoint("TOPLEFT", 4, -4)
-  filterBar:SetPoint("TOPRIGHT", -4, -4)
-  filterBar:SetHeight(22)
+  filterBar:SetPoint("TOPLEFT", 6, -5)
+  filterBar:SetPoint("TOPRIGHT", -6, -5)
+  filterBar:SetHeight(24)
 
-  local activeFilter = "list"
-  local filterBtns = {}
-  local FILTER_DEFS = {
-    { key = "list",   label = "Список",     w = 82 },
-    { key = "all",    label = "Вся база",   w = 88 },
-    { key = "ready",  label = "Готовые",    w = 68 },
-    { key = "needed", label = "Нужен скан", w = 84 },
-  }
+  -- Local Context Row (STRICTLY BELOW global tabs):
+  -- On [Весь рынок]: unified live readout (no sub-tabs to pick!)
+  -- On [Мой список]: local preset dropdown button [Список: Утро ▼]
+  local subBar = CreateFrame("Frame", nil, radarBox)
+  subBar:SetPoint("TOPLEFT", 6, -32)
+  subBar:SetPoint("TOPRIGHT", -6, -32)
+  subBar:SetHeight(22)
 
-  local function RefreshFilterButtons()
-    for _, def in ipairs(FILTER_DEFS) do
-      local b = filterBtns[def.key]
-      if b then
-        if activeFilter == def.key then
-          b:SetColors({ 0.04, 0.24, 0.34, 1 }, { 0.06, 0.32, 0.44, 1 }, { 0.02, 0.71, 0.83, 0.95 }, { 0.90, 0.98, 1 })
-        else
-          b:SetColors({ 0.05, 0.08, 0.14, 1 }, { 0.09, 0.14, 0.22, 1 }, { 0.16, 0.23, 0.34, 0.85 }, { 0.65, 0.74, 0.85 })
+  local activeFilter = "whole"
+  local mainTabMarket = NS.CreateFlatButton(nil, filterBar, 226, 22, "Весь рынок")
+  mainTabMarket:SetPoint("LEFT", 0, 0)
+  local mainTabList = NS.CreateFlatButton(nil, filterBar, 226, 22, "Мой список")
+  mainTabList:SetPoint("LEFT", 232, 0)
+
+  local marketInfoText = subBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  marketInfoText:SetPoint("LEFT", 2, 0)
+  marketInfoText:SetPoint("RIGHT", -2, 0)
+  marketInfoText:SetJustifyH("LEFT")
+
+  local localPresetBtn = NS.CreateFlatButton(nil, subBar, 210, 20, "Список: Утро")
+  localPresetBtn:SetPoint("LEFT", 0, 0)
+  localPresetBtn.label:SetJustifyH("LEFT")
+  localPresetBtn.label:SetWordWrap(false)
+  localPresetBtn.label:ClearAllPoints()
+  localPresetBtn.label:SetPoint("LEFT", 10, 0)
+  localPresetBtn.label:SetPoint("RIGHT", -20, 0)
+  localPresetBtn.arrow = localPresetBtn:CreateTexture(nil, "OVERLAY")
+  localPresetBtn.arrow:SetSize(9, 9)
+  localPresetBtn.arrow:SetPoint("RIGHT", -7, 0)
+  localPresetBtn.arrow:SetTexture("Interface\\Buttons\\UI-SortArrow")
+  localPresetBtn.arrow:SetVertexColor(0.75, 0.82, 0.92, 0.9)
+  localPresetBtn:SetColors({ 0.06, 0.09, 0.16, 1 }, { 0.10, 0.15, 0.25, 1 }, { 0.20, 0.28, 0.40, 0.85 }, { 0.96, 0.85, 0.45 })
+  localPresetBtn:SetScript("OnClick", function(self)
+    if NS.TogglePresetMenu then NS.TogglePresetMenu(self) end
+  end)
+  localPresetBtn:Hide()
+
+  local listHintText = subBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  listHintText:SetPoint("LEFT", localPresetBtn, "RIGHT", 10, 0)
+  listHintText:SetPoint("RIGHT", -2, 0)
+  listHintText:SetJustifyH("LEFT")
+  listHintText:Hide()
+
+  local function EnsureAdaptivePoolRestored()
+    if state.adaptivePool and #state.adaptivePool > 0 then return state.adaptivePool end
+    local fs = NS.lastFullScan or ForeverSniperDB.fullScan
+    if fs and type(fs.activePool) == "table" and #fs.activePool > 0 then
+      state.adaptivePool = fs.activePool
+      return state.adaptivePool
+    end
+    if fs and type(fs.items) == "table" then
+      local cands = {}
+      for id, a in pairs(fs.items) do
+        if type(a) == "table" then
+          local _, tier = ComputeTargetScans(a)
+          local volG = ((a.p2 or a.p1 or 0) * (a.depth or 0)) / 10000
+          if tier >= 1 then
+            cands[#cands + 1] = { id = id, prio = tier * 500000 + math.min(400000, volG * 10) }
+          end
         end
       end
+      table.sort(cands, function(x, y) return x.prio > y.prio end)
+      local restored = {}
+      for i = 1, math.min(#cands, 80) do restored[#restored + 1] = cands[i].id end
+      state.adaptivePool = restored
+      return restored
+    end
+    return {}
+  end
+
+  local function RefreshFilterButtons()
+    local isMarket = (activeFilter ~= "list")
+    if isMarket then
+      mainTabMarket:SetColors({ 0.22, 0.12, 0.34, 1 }, { 0.30, 0.17, 0.45, 1 }, { 0.66, 0.33, 0.97, 0.95 }, { 0.96, 0.90, 1 })
+      mainTabList:SetColors({ 0.05, 0.08, 0.14, 1 }, { 0.09, 0.14, 0.22, 1 }, { 0.16, 0.23, 0.34, 0.85 }, { 0.65, 0.74, 0.85 })
+      localPresetBtn:Hide()
+      listHintText:Hide()
+      marketInfoText:Show()
+    else
+      mainTabList:SetColors({ 0.04, 0.24, 0.34, 1 }, { 0.06, 0.32, 0.44, 1 }, { 0.02, 0.71, 0.83, 0.95 }, { 0.90, 0.98, 1 })
+      mainTabMarket:SetColors({ 0.05, 0.08, 0.14, 1 }, { 0.09, 0.14, 0.22, 1 }, { 0.16, 0.23, 0.34, 0.85 }, { 0.65, 0.74, 0.85 })
+      marketInfoText:Hide()
+      local pName = ForeverSniperDB.activePreset or "Утро"
+      localPresetBtn:SetLabel("Список: " .. pName)
+      localPresetBtn:Show()
+      listHintText:SetText(string.format("|cff64748b%d поз. · без покупок|r", #(state.allItems or {})))
+      listHintText:Show()
     end
   end
 
-  local fx = 0
-  for _, def in ipairs(FILTER_DEFS) do
-    local b = NS.CreateFlatButton(nil, filterBar, def.w, 18, def.label)
-    b:SetPoint("LEFT", fx, 0)
-    b:SetScript("OnClick", function()
-      activeFilter = def.key
-      RefreshFilterButtons()
-      if NS.RenderInlineRadar then NS.RenderInlineRadar() end
-    end)
-    filterBtns[def.key] = b
-    fx = fx + def.w + 4
+  local function SetScannerFilter(key)
+    activeFilter = (key == "list") and "list" or "whole"
+    if activeFilter == "whole" then
+      local ap = EnsureAdaptivePoolRestored()
+      state.adaptiveActive = (#ap > 0)
+    else
+      state.adaptiveActive = false
+    end
+    RefreshFilterButtons()
+    if NS.RenderInlineRadar then NS.RenderInlineRadar() end
+    if NS.RefreshScannerFooter then NS.RefreshScannerFooter() end
   end
+  NS.SetScannerFilter = SetScannerFilter
+
+  mainTabMarket:SetScript("OnClick", function() SetScannerFilter("whole") end)
+  mainTabList:SetScript("OnClick", function() SetScannerFilter("list") end)
   RefreshFilterButtons()
 
   local clearBtn = NS.CreateFlatButton(nil, filterBar, 46, 18, "Сброс")
@@ -524,8 +694,8 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
   end)
 
   local hdr = CreateFrame("Frame", nil, radarBox)
-  hdr:SetPoint("TOPLEFT", 6, -28)
-  hdr:SetPoint("TOPRIGHT", -6, -28)
+  hdr:SetPoint("TOPLEFT", 6, -55)
+  hdr:SetPoint("TOPRIGHT", -6, -55)
   hdr:SetHeight(20)
   local hdrLine = hdr:CreateTexture(nil, "ARTWORK")
   hdrLine:SetHeight(1)
@@ -575,13 +745,13 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
   end
 
   MakeHdrCol(1, "Товар",      6,   178, "LEFT",   "Товар из списка разведки", "ЛКМ: открыть «Детали рынка» · ПКМ: добавить в Снайпер (-12%) и переключиться.")
-  MakeHdrCol(2, "Готовность", 188, 86,  "CENTER", "Достоверность статистической модели", "Сбор X/5 — мало замеров. Готово (≥70%) — собрано 5+ свежих замеров, данным можно доверять. Устарело — старше 15 мин.")
-  MakeHdrCol(3, "Пол (p1)",   278, 76,  "RIGHT",  "Устойчивый рыночный пол", "Минимальная реальная цена на АХ с защитой от 1–3 шт наживок.")
-  MakeHdrCol(4, "Свежесть",   358, 60,  "RIGHT",  "Возраст последнего замера", "Зелёный <2м (LIVE), циан <15м (свежие), янтарь <1ч, красный ≥1ч.")
+  MakeHdrCol(2, "Статус",     188, 86,  "CENTER", "Статус сбора данных по товару", "Готово — спрос и цена замерены точно; Замер X/Y — идёт сбор; Устарело — данные старше 30 мин. Во вкладке «Находки» — разрыв цены.")
+  MakeHdrCol(3, "Цена",       278, 76,  "RIGHT",  "Реальная рыночная цена (пол)", "Минимальная устойчивая цена на АХ с защитой от 1–3 шт наживок.")
+  MakeHdrCol(4, "Продаж/ч",   358, 60,  "RIGHT",  "Скорость выкупа (шт./ч) или свежесть", "Сколько штук в час реально выкупается с аукциона, иначе возраст замера (или глубина во вкладке «Находки»).")
   MakeHdrCol(5, "Снайпер",    426, 80,  "CENTER", "Быстрый перенос в Снайпер", "1 клик добавляет товар в список Снайпера с авто-лимитом -12% от живого пола, не выходя из Сканера.")
 
   local rScroll = CreateFrame("ScrollFrame", "ForeverSniperRadarScroll", radarBox, "UIPanelScrollFrameTemplate")
-  rScroll:SetPoint("TOPLEFT", 4, -50)
+  rScroll:SetPoint("TOPLEFT", 4, -77)
   rScroll:SetPoint("BOTTOMRIGHT", -14, 4)
   local rScrollBar = _G["ForeverSniperRadarScrollScrollBar"]
   if rScrollBar then
@@ -651,11 +821,47 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
 
   local scannerToast = progBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   scannerToast:SetPoint("TOPLEFT", progTitle, "BOTTOMLEFT", 0, -2)
-  scannerToast:SetPoint("RIGHT", progBox, "RIGHT", -10, 0)
+  scannerToast:SetPoint("RIGHT", progBox, "RIGHT", -160, 0)
   scannerToast:SetJustifyH("LEFT")
   scannerToast:SetWordWrap(false)
   scannerToast:SetText("|cff64748bПокупки отключены · Клик [+ Снайп] добавляет с лимитом -12%|r")
   local lastToastAt = 0
+
+  -- Visual 24-Hour Day-Cycle Coverage Strip (24 mini-blocks: 00..23 UTC)
+  local covStrip = CreateFrame("Frame", nil, progBox)
+  covStrip:SetSize(144, 10)
+  covStrip:SetPoint("RIGHT", progBox, "RIGHT", -10, -2)
+  local covCells = {}
+  for h = 0, 23 do
+    local cell = covStrip:CreateTexture(nil, "ARTWORK")
+    cell:SetSize(5, 6)
+    cell:SetPoint("LEFT", covStrip, "LEFT", h * 6, 0)
+    cell:SetColorTexture(0.14, 0.18, 0.28, 0.85)
+    covCells[h] = cell
+  end
+  covStrip:EnableMouse(true)
+  covStrip:SetScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    local cov = EnsureCoverageDB()
+    local nowSys = time and time() or 0
+    local hrs24, hrs7d = {}, {}
+    for h = 0, 23 do
+      local k = string.format("%02d", h)
+      local slot = cov[k]
+      if type(slot) == "table" and (slot.ts or 0) > 0 then
+        local age = math.max(0, nowSys - slot.ts)
+        if age <= 86400 then hrs24[#hrs24 + 1] = k .. "ч"
+        elseif age <= 604800 then hrs7d[#hrs7d + 1] = k .. "ч" end
+      end
+    end
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine(string.format("Суточный профиль (24ч UTC): %d / 24 ч", #hrs24), 0.75, 0.52, 0.99)
+    GameTooltip:AddLine("Каждая ячейка = 1 час суток (00..23 UTC). Фиолетовый: закрыто за последние 24ч · Голубой: за 7 дней · Серый: нет замера.", 0.85, 0.90, 0.96, true)
+    if #hrs24 > 0 then GameTooltip:AddLine("За 24ч: " .. table.concat(hrs24, ", "), 0.65, 0.95, 0.78, true) end
+    if #hrs7d > 0 then GameTooltip:AddLine("За 7д: " .. table.concat(hrs7d, ", "), 0.55, 0.78, 0.95, true) end
+    GameTooltip:Show()
+  end)
+  covStrip:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
 
   local progBarBg = CreateFrame("Frame", nil, progBox, "BackdropTemplate")
   progBarBg:SetPoint("BOTTOMLEFT", 8, 6)
@@ -672,13 +878,16 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
   progFill:SetColorTexture(0.02, 0.71, 0.83, 0.95)
   progFill:Hide()
 
-  -- Stage milestone markers on progress bar: 33% (Mandatory Scan) & 80% (Statistical Model)
+  -- Stage milestone markers on progress bar: 20% (Base), 55% (Adaptive Liquidity), 75% (Model -> 100% at 24h)
   local progTick1 = progBarBg:CreateTexture(nil, "OVERLAY")
   progTick1:SetSize(1, 5)
   progTick1:SetColorTexture(1, 1, 1, 0.28)
   local progTick2 = progBarBg:CreateTexture(nil, "OVERLAY")
   progTick2:SetSize(1, 5)
   progTick2:SetColorTexture(1, 1, 1, 0.28)
+  local progTick3 = progBarBg:CreateTexture(nil, "OVERLAY")
+  progTick3:SetSize(1, 5)
+  progTick3:SetColorTexture(1, 1, 1, 0.28)
 
   local function FormatEta(sec)
     sec = math.max(0, math.floor((sec or 0) + 0.5))
@@ -709,15 +918,20 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
   heroRadarIco:SetPoint("RIGHT", scannerStartBtn.label, "LEFT", -8, 0)
   heroRadarIco:SetTexture(RADAR_ICON_PATH)
 
-  -- Subtle radar icon rotation while actively scanning (zero cost when idle)
+  -- Subtle radar icon rotation while actively scanning or running full-AH snapshot (zero cost when idle)
   local rotAngle = 0
   scannerView:SetScript("OnUpdate", function(_, elapsed)
-    if ForeverSniperDB.autoScan and state.scanMode == "scanner" then
+    local isBusy = state.fullScanBusy or (ForeverSniperDB.autoScan and state.scanMode == "scanner")
+    if isBusy then
       rotAngle = (rotAngle - elapsed * 2.4) % (math.pi * 2)
       if heroRadarIco.SetRotation then heroRadarIco:SetRotation(rotAngle) end
+      if scanItemIco.SetRotation then
+        scanItemIco:SetRotation(state.fullScanBusy and rotAngle or 0)
+      end
     elseif rotAngle ~= 0 then
       rotAngle = 0
       if heroRadarIco.SetRotation then heroRadarIco:SetRotation(0) end
+      if scanItemIco.SetRotation then scanItemIco:SetRotation(0) end
     end
   end)
 
@@ -808,12 +1022,41 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
   end
 
   scannerStartBtn:SetScript("OnClick", function()
+    if state.fullScanBusy then
+      if NS.AbortFullScan then NS.AbortFullScan() end
+      return
+    end
     local wasRunning = ForeverSniperDB and ForeverSniperDB.autoScan and (state.scanMode == "scanner")
-    if NS.ToggleScan then NS.ToggleScan() end
-    if wasRunning and NS.OpenInstantSyncPopup then
-      NS.OpenInstantSyncPopup()
+    if wasRunning then
+      if NS.ToggleScan then NS.ToggleScan() end
+      if NS.OpenInstantSyncPopup then NS.OpenInstantSyncPopup() end
+      return
+    end
+    -- Context-aware single Hero CTA:
+    -- On "Весь рынок" (whole / gaps / all) -> run Full AH Snapshot (if off CD) and chain into Top-80 liquidity check!
+    -- On "Мой список" -> scan the user's selected preset!
+    if activeFilter ~= "list" then
+      local cd = NS.GetFullScanCooldown and NS.GetFullScanCooldown() or 0
+      if cd <= 0 and NS.StartFullScan then
+        NS.StartFullScan(true)
+        return
+      end
+      local ap = EnsureAdaptivePoolRestored()
+      state.adaptiveActive = (#ap > 0)
+      if #ap > 0 and NS.ToggleScan then
+        NS.ToggleScan()
+      elseif NS.StartFullScan then
+        NS.StartFullScan(true)
+      end
+    else
+      state.adaptiveActive = false
+      if NS.ToggleScan then NS.ToggleScan() end
     end
   end)
+
+  NS.scannerFooterRow = footerRow
+  NS.scannerStartBtn = scannerStartBtn
+  NS.UpdateMarketMetrics = UpdateMarketMetrics
 
   local scannerDetailsBtn = NS.CreateFlatButton(nil, footerRow, 136, 44, "Детали рынка")
   scannerDetailsBtn:SetPoint("RIGHT", 0, 0)
@@ -847,28 +1090,55 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
 
   NS.RefreshScannerFooter = function()
     if not scannerView then return end
-    local pool = state.allItems or {}
+    local ap = EnsureAdaptivePoolRestored()
+    local isAdaptive = state.adaptiveActive and (#ap > 0)
+    local listPool = state.allItems or {}
+    local pool = isAdaptive and ap or listPool
     local poolN = #pool
     local db = EnsureMarketDB()
     local nowSys = time and time() or 0
     local collected = 0
     for _, r in pairs(db) do if type(r) == "table" then collected = collected + 1 end end
 
-    if filterBtns.list then
-      filterBtns.list:SetLabel("Список (" .. poolN .. ")")
-    end
-    if filterBtns.all then
-      filterBtns.all:SetLabel("Вся база (" .. collected .. ")")
+    -- Count current full-scan spread gaps for the "Разрывы" tab badge
+    local gapsCount = 0
+    local fsObj = NS.lastFullScan or ForeverSniperDB.fullScan
+    if fsObj and type(fsObj.items) == "table" then
+      for _, a in pairs(fsObj.items) do
+        if type(a) == "table" and (a.depth or 0) >= 5 and (a.tiers or 0) >= 3 and (a.p2 or 0) > (a.p1 or 0) and (a.p1 or 0) * (a.q1 or 0) >= 5000 then
+          gapsCount = gapsCount + 1
+        end
+      end
     end
 
-    -- 3-Stage Statistical Model Progress & Lap-Accurate Time-to-Completion (ETA)
-    -- Stage 1 (0..33%):  ОБЯЗАТЕЛЬНЫЙ СКАН — fresh price/wall pass over every item in pool
-    -- Stage 2 (33..80%): СТАТ. МОДЕЛЬ — 5+ scans & >=5m span so vDrain/CLS/deviations converge (conf >= 70%)
-    -- Stage 3 (80..100%): ПОЛИРОВКА ДЕТАЛЕЙ — model confirmed, longer run deepens dip/hour accuracy
+    mainTabMarket:SetLabel("Весь рынок")
+    mainTabList:SetLabel("Мой список (" .. #listPool .. ")")
+    marketInfoText:SetText(string.format("|cffc084fcАвто-разведка АХ|r |cff64748b· Топ: %d · Находок: %d · В базе: %d · без покупок|r", #ap, math.min(99, gapsCount), collected))
+    RefreshFilterButtons()
+
+    -- Refresh visual 24-hour coverage cells (00..23 UTC)
+    local covDb = EnsureCoverageDB()
+    for h = 0, 23 do
+      local cell = covCells[h]
+      if cell then
+        local slot = covDb[string.format("%02d", h)]
+        local age = (type(slot) == "table" and (slot.ts or 0) > 0 and nowSys > 0) and math.max(0, nowSys - slot.ts) or 9999999
+        if age <= 86400 then
+          cell:SetColorTexture(0.66, 0.33, 0.97, 0.95)
+        elseif age <= 604800 then
+          cell:SetColorTexture(0.02, 0.71, 0.83, 0.65)
+        else
+          cell:SetColorTexture(0.14, 0.18, 0.28, 0.75)
+        end
+      end
+    end
+
+    -- 4-Stage Adaptive Market Model (100% = full 24h day-cycle recorded, interruptible anytime)
     local secPerQuery = math.max(0.58, ((state.avgRttMs or 160) / 1000) + 0.50)
-    local freshCnt, readyCnt, remBaseCnt, remModelScans, maxRemScans, maxRemSpan = 0, 0, 0, 0, 0, 0
-    local newestUnreadyTs = 0
-    local confSum = 0
+    local freshCnt, remBaseCnt = 0, 0
+    local doneQuota, totalQuota, remQuotaQueries = 0, 0, 0
+    local activeTotal, activeConfReady, activeConfSum = 0, 0, 0
+
     for _, pid in ipairs(pool) do
       local pr = db[pid]
       local uTs = (pr and pr.updatedAt) or 0
@@ -876,67 +1146,58 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
       local isFresh = (age < FRESH_OK_SEC)
       local scans = (pr and pr.scans) or 0
       local conf = pr and ComputeConfidence(pr, nowSys) or 0
-      confSum = confSum + conf
+      local tScans, tier = ComputeTargetScans(pr)
+
       if isFresh and scans >= 1 then
         freshCnt = freshCnt + 1
       else
         remBaseCnt = remBaseCnt + 1
       end
-      if isFresh and conf >= 70 and scans >= 5 then
-        readyCnt = readyCnt + 1
-      else
-        local needScans = math.max(1, 5 - scans)
-        remModelScans = remModelScans + needScans
-        if needScans > maxRemScans then maxRemScans = needScans end
-        if uTs > newestUnreadyTs then newestUnreadyTs = uTs end
-        local spanSec = (pr and pr.firstSeenAt and pr.firstSeenAt > 0 and nowSys > pr.firstSeenAt) and (nowSys - pr.firstSeenAt) or 0
-        local remSpan = math.max(0, 300 - spanSec)
-        if remSpan > maxRemSpan then maxRemSpan = remSpan end
-      end
-    end
 
-    -- Account for round-robin staleness queue: ready items older than the newest unready item will be scanned first
-    local olderReadyAhead = 0
-    if readyCnt < poolN and newestUnreadyTs > 0 then
-      for _, pid in ipairs(pool) do
-        local pr = db[pid]
-        local uTs = (pr and pr.updatedAt) or 0
-        local age = (uTs > 0 and nowSys > 0) and math.max(0, nowSys - uTs) or 999999
-        local scans = (pr and pr.scans) or 0
-        local conf = pr and ComputeConfidence(pr, nowSys) or 0
-        if age < FRESH_OK_SEC and conf >= 70 and scans >= 5 and uTs < newestUnreadyTs then
-          olderReadyAhead = olderReadyAhead + 1
+      totalQuota = totalQuota + tScans
+      local effScans = isFresh and math.min(tScans, scans) or 0
+      doneQuota = doneQuota + effScans
+      if effScans < tScans then
+        remQuotaQueries = remQuotaQueries + (tScans - effScans)
+      end
+
+      if tier >= 1 then
+        activeTotal = activeTotal + 1
+        activeConfSum = activeConfSum + conf
+        if isFresh and conf >= 75 and scans >= tScans then
+          activeConfReady = activeConfReady + 1
         end
       end
     end
 
+    local cov24, cov7d = GetCoverage24h(nowSys)
     local etaStage1 = remBaseCnt * secPerQuery
-    local remUnready = math.max(0, poolN - readyCnt)
-    local stage2Queries = math.max(remModelScans, olderReadyAhead + remUnready + math.max(0, maxRemScans - 1) * poolN)
-    local etaStage2 = (readyCnt >= poolN) and 0 or math.max(stage2Queries * secPerQuery, maxRemSpan)
-    local fullStage1Est = poolN * secPerQuery
-    local fullStage2Est = math.max(poolN * 5 * secPerQuery, 300)
+    local etaStage2 = remQuotaQueries * secPerQuery
+    local fullStage2Est = math.max(totalQuota * secPerQuery, 45)
 
     local stageNum = 1
     local modelFrac = 0
     if poolN > 0 then
       if freshCnt < poolN then
         stageNum = 1
-        modelFrac = 0.33 * (freshCnt / poolN)
-      elseif readyCnt < poolN then
+        modelFrac = 0.20 * (freshCnt / poolN)
+      elseif doneQuota < totalQuota then
         stageNum = 2
-        local avgConf = (confSum / poolN) / 100
-        modelFrac = 0.33 + 0.47 * math.max(readyCnt / poolN, math.min(1, avgConf))
-      else
+        modelFrac = 0.20 + 0.35 * (doneQuota / math.max(1, totalQuota))
+      elseif activeTotal > 0 and activeConfReady < activeTotal then
         stageNum = 3
-        local avgConf = (confSum / poolN) / 100
-        modelFrac = 0.80 + 0.20 * math.max(0.15, math.min(1, (avgConf - 0.70) / 0.30))
+        local avgConf = (activeConfSum / activeTotal) / 100
+        modelFrac = 0.55 + 0.20 * math.max(activeConfReady / activeTotal, math.min(1, avgConf))
+      else
+        stageNum = 4
+        modelFrac = 0.75 + 0.25 * (cov24 / 24)
       end
     end
 
     local barW = math.max(120, (progBarBg:GetWidth() or 516) - 2)
-    progTick1:ClearAllPoints(); progTick1:SetPoint("LEFT", progBarBg, "LEFT", math.floor(barW * 0.33), 0)
-    progTick2:ClearAllPoints(); progTick2:SetPoint("LEFT", progBarBg, "LEFT", math.floor(barW * 0.80), 0)
+    progTick1:ClearAllPoints(); progTick1:SetPoint("LEFT", progBarBg, "LEFT", math.floor(barW * 0.20), 0)
+    progTick2:ClearAllPoints(); progTick2:SetPoint("LEFT", progBarBg, "LEFT", math.floor(barW * 0.55), 0)
+    progTick3:ClearAllPoints(); progTick3:SetPoint("LEFT", progBarBg, "LEFT", math.floor(barW * 0.75), 0)
 
     if poolN > 0 then
       progBarBg:Show()
@@ -945,8 +1206,10 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
         progFill:SetColorTexture(0.02, 0.71, 0.83, 0.95)
       elseif stageNum == 2 then
         progFill:SetColorTexture(0.06, 0.78, 0.72, 0.95)
-      else
+      elseif stageNum == 3 then
         progFill:SetColorTexture(0.06, 0.73, 0.51, 0.95)
+      else
+        progFill:SetColorTexture(0.66, 0.33, 0.97, 0.95)
       end
       progFill:Show()
     else
@@ -954,33 +1217,55 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
       progFill:Hide()
     end
 
+    local isWholeTab = (activeFilter ~= "list")
+    local fullCd = NS.GetFullScanCooldown and NS.GetFullScanCooldown() or 0
     local isScanning = ForeverSniperDB.autoScan and state.scanMode == "scanner"
     local now = GetTime and GetTime() or 0
     local showToast = (lastToastAt > 0 and (now - lastToastAt) <= 6)
     local modelPct = math.floor(modelFrac * 100 + 0.5)
 
-    if isScanning then
+    if state.fullScanBusy then
+      scanItemIco:SetTexture(RADAR_ICON_PATH)
+      scanItemIco:SetTexCoord(0, 1, 0, 1)
+      scanIcoBox:SetBackdropBorderColor(0.66, 0.33, 0.97, 0.95)
+      progBox:SetBackdropBorderColor(0.66, 0.33, 0.97, 0.65)
+      progTitle:SetText("|cffc084fcШаг 1 из 2 · Срез всего аукциона...|r")
+      if not showToast then
+        scannerToast:SetText("|cff94a3b8Читаем все лоты АХ → затем замерим спрос Топ-80|r")
+      end
+      scannerStartBtn:SetFlatEnabled(true)
+      scannerStartBtn:SetLabel("СТОП · ИДЁТ СРЕЗ АХ...")
+      scannerStartBtn:SetColors({ 0.24, 0.16, 0.04, 1 }, { 0.34, 0.22, 0.06, 1 }, { 0.95, 0.65, 0.05, 0.85 }, { 1, 0.93, 0.65 })
+      heroRadarIco:SetDesaturated(false)
+      heroRadarIco:SetAlpha(1)
+    elseif isScanning then
       local curID = state.scanningItemID
       local icon, nm
       if curID then icon, nm = NS.GetItemVisuals(curID) end
+      local scopeLabel = isAdaptive and "|cffc084fcВесь рынок|r" or ("|cff38bdf8" .. (ForeverSniperDB.activePreset or "Список") .. "|r")
+      local quotaPct = (totalQuota > 0) and math.min(100, math.floor((doneQuota / totalQuota) * 100 + 0.5)) or 0
       scanItemIco:SetTexture(icon or RADAR_ICON_PATH)
       scanItemIco:SetTexCoord(icon and 0.08 or 0, icon and 0.92 or 1, icon and 0.08 or 0, icon and 0.92 or 1)
       scanIcoBox:SetBackdropBorderColor(0.02, 0.78, 0.92, 0.85)
       progBox:SetBackdropBorderColor(0.02, 0.71, 0.83, 0.55)
 
-      progTitle:SetText(string.format("|cff38bdf8Сканирую:|r |cfff8fafc%s|r", nm or "..."))
+      progTitle:SetText(string.format("%s |cff64748b·|r |cfff8fafc%s|r", scopeLabel, nm or "загрузка..."))
       if not showToast then
         if stageNum == 1 then
-          scannerToast:SetText(string.format("|cff94a3b8Обязательный скан (%d/%d, %s) → далее Стат. модель (%s)|r", freshCnt, poolN, FormatEta(etaStage1), FormatEta(etaStage2)))
-        elseif stageNum == 2 then
-          scannerToast:SetText(string.format("|cff94a3b8Статистическая модель (%d/%d готово, ост. %s) → Полировка|r", readyCnt, poolN, FormatEta(etaStage2)))
+          scannerToast:SetText(string.format("|cff94a3b8Цены: %d из %d товаров (%s) · Стоп в любой момент|r", freshCnt, poolN, FormatEta(etaStage1)))
+        elseif stageNum <= 3 then
+          scannerToast:SetText(string.format("|cff94a3b8Готово %d из %d товаров · %d/%d замеров · Данные сохраняются|r", liqReady, poolN, doneQuota, totalQuota))
         else
-          scannerToast:SetText("|cff10b981Модель подтверждена · Полировка деталей (синхр. при выходе / смене альта)|r")
+          scannerToast:SetText(string.format("|cff10b981Спрос собран (%d/%d) · Сутки: %d/24ч · Можно остановить|r", liqReady, poolN, cov24))
         end
       end
 
       scannerStartBtn:SetFlatEnabled(true)
-      scannerStartBtn:SetLabel(string.format("СТОП · Этап %d/3 (%d%%)", stageNum, modelPct))
+      if stageNum <= 3 then
+        scannerStartBtn:SetLabel(string.format("СТОП · ГОТОВО %d/%d (%d%% · %s)", liqReady, poolN, quotaPct, FormatEta(stageNum == 1 and etaStage1 or etaStage2)))
+      else
+        scannerStartBtn:SetLabel(string.format("СТОП · ВСЕ %d ГОТОВО (%d/24ч)", poolN, cov24))
+      end
       scannerStartBtn:SetColors({ 0.24, 0.16, 0.04, 1 }, { 0.34, 0.22, 0.06, 1 }, { 0.95, 0.65, 0.05, 0.85 }, { 1, 0.93, 0.65 })
       heroRadarIco:SetDesaturated(false)
       heroRadarIco:SetAlpha(1)
@@ -990,7 +1275,7 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
       scanIcoBox:SetBackdropBorderColor(0.18, 0.28, 0.42, 0.9)
       progBox:SetBackdropBorderColor(1, 1, 1, 0.07)
 
-      local presetName = ForeverSniperDB.activePreset or "Текущий список"
+      local presetName = isWholeTab and "Весь рынок (Топ-80 по обороту)" or ("Мой список «" .. (ForeverSniperDB.activePreset or "Утро") .. "»")
       if not state.ahOpen then
         progTitle:SetText("|cff94a3b8Откройте окно аукциона для сканирования|r")
         scannerStartBtn:SetFlatEnabled(false)
@@ -998,46 +1283,70 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
         scannerStartBtn:SetColors({ 0.08, 0.11, 0.17, 1 }, { 0.08, 0.11, 0.17, 1 }, { 1, 1, 1, 0.06 }, { 0.45, 0.52, 0.62 })
         heroRadarIco:SetDesaturated(true)
         heroRadarIco:SetAlpha(0.45)
+      elseif isWholeTab then
+        progTitle:SetText(string.format("|cfff8fafc%s|r", presetName))
+        scannerStartBtn:SetFlatEnabled(true)
+        if fullCd <= 0 then
+          scannerStartBtn:SetLabel("СКАНИРОВАТЬ ВЕСЬ РЫНОК")
+          scannerStartBtn:SetColors({ 0.16, 0.10, 0.24, 1 }, { 0.24, 0.15, 0.36, 1 }, { 0.66, 0.33, 0.97, 0.92 }, { 0.96, 0.90, 1 })
+        else
+          scannerStartBtn:SetLabel(string.format("ЗАМЕРИТЬ СПРОС · ВЕСЬ РЫНОК (%d)", #ap))
+          scannerStartBtn:SetColors({ 0.04, 0.15, 0.22, 1 }, { 0.06, 0.22, 0.32, 1 }, { 0.06, 0.74, 0.92, 0.88 }, { 0.88, 0.97, 1 })
+        end
+        heroRadarIco:SetDesaturated(false)
+        heroRadarIco:SetAlpha(1)
       elseif poolN > 0 then
         progTitle:SetText(string.format("|cfff8fafc%s|r |cff38bdf8(%d поз.)|r", presetName, poolN))
         scannerStartBtn:SetFlatEnabled(true)
-        scannerStartBtn:SetLabel(string.format("СКАНИРОВАТЬ СПИСОК (%d)", poolN))
+        scannerStartBtn:SetLabel(string.format("ЗАМЕРИТЬ СПРОС · СПИСОК (%d)", poolN))
         scannerStartBtn:SetColors({ 0.04, 0.15, 0.22, 1 }, { 0.06, 0.22, 0.32, 1 }, { 0.06, 0.74, 0.92, 0.88 }, { 0.88, 0.97, 1 })
         heroRadarIco:SetDesaturated(false)
         heroRadarIco:SetAlpha(1)
       else
-        progTitle:SetText("|cfff59e0bСписок пуст — выберите шаблон сверху|r")
+        progTitle:SetText("|cfff59e0bСписок пуст — выберите пресет или «Весь рынок»|r")
         scannerStartBtn:SetFlatEnabled(false)
-        scannerStartBtn:SetLabel("ВЫБЕРИТЕ ШАБЛОН СВЕРХУ")
+        scannerStartBtn:SetLabel("ВЫБЕРИТЕ СПИСОК ИЛИ «ВЕСЬ РЫНОК»")
         scannerStartBtn:SetColors({ 0.08, 0.11, 0.17, 1 }, { 0.08, 0.11, 0.17, 1 }, { 1, 1, 1, 0.06 }, { 0.45, 0.52, 0.62 })
         heroRadarIco:SetDesaturated(true)
         heroRadarIco:SetAlpha(0.45)
       end
       if not showToast then
-        if poolN > 0 and stageNum == 3 then
-          scannerToast:SetText("|cff10b981Модель готова — /reload сохранит для сайта (дольше скан = точнее детали)|r")
+        if isWholeTab and fullCd > 0 then
+          scannerToast:SetText(string.format("|cff94a3b8Срез свежий (новый через %dм) · Замер спроса: %s · Стоп в любой момент|r", math.ceil(fullCd / 60), FormatEta(fullStage2Est)))
+        elseif isWholeTab then
+          scannerToast:SetText("|cff94a3b81 клик: срез всех лотов (10с) → замер спроса Топ-80|r")
+        elseif poolN > 0 and stageNum >= 4 then
+          scannerToast:SetText(string.format("|cff10b981Всё собрано · Покрытие суток: %d/24ч|r", cov24))
         elseif poolN > 0 then
-          scannerToast:SetText(string.format("|cff64748bОбязательный: %s · Стат. модель: %s · Полировка: чем дольше, тем точнее|r", FormatEta(fullStage1Est), FormatEta(fullStage2Est)))
+          scannerToast:SetText(string.format("|cff64748bЗамер спроса займёт %s · Можно остановить в любой момент|r", FormatEta(fullStage2Est)))
         else
-          scannerToast:SetText("|cff64748bПокупки отключены · Выберите список для расчёта времени сканирования|r")
+          scannerToast:SetText("|cff64748bБез покупок · Переключитесь на «Весь рынок» для общего скана|r")
         end
       end
     end
 
     if poolN == 0 then
       progRight:SetText("|cff64748bНет списка|r")
+    elseif state.fullScanBusy then
+      progRight:SetText("|cffc084fcСрез ~10с|r")
     elseif stageNum == 1 then
-      progRight:SetText(string.format("|cff38bdf8Этап 1/3 · Обязат. (%s)|r", FormatEta(etaStage1)))
-    elseif stageNum == 2 then
-      progRight:SetText(string.format("|cff2dd4bfЭтап 2/3 · Модель (%s)|r", FormatEta(etaStage2)))
+      progRight:SetText(string.format("|cff38bdf8Цены: %d/%d|r", freshCnt, poolN))
+    elseif stageNum <= 3 then
+      local qPct = (totalQuota > 0) and math.min(100, math.floor((doneQuota / totalQuota) * 100 + 0.5)) or 0
+      progRight:SetText(string.format("|cff2dd4bfСпрос: %d%% (%s)|r", qPct, FormatEta(etaStage2)))
     else
-      progRight:SetText(string.format("|cff10b981Этап 3/3 · Полировка (%d/%d)|r", readyCnt, poolN))
+      progRight:SetText(string.format("|cff10b981Готово · %d/24ч|r", cov24))
     end
   end
 
   local function AddToSniperFromScanner(id, switchToSniper)
     local rec = ForeverSniperDB.market and ForeverSniperDB.market[id]
     local floorP = rec and (rec.p2 or rec.p1) or 0
+    if floorP <= 0 then
+      local fsObj = NS.lastFullScan or ForeverSniperDB.fullScan
+      local fsRec = fsObj and fsObj.items and fsObj.items[id]
+      floorP = fsRec and (fsRec.p2 or fsRec.p1) or 0
+    end
     if floorP <= 0 then
       lastToastAt = GetTime and GetTime() or 1
       scannerToast:SetText("|cfff59e0bСначала просканируйте товар, чтобы узнать живую цену пола|r")
@@ -1182,54 +1491,73 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
     end
 
     local db = EnsureMarketDB()
-    local pool = state.allItems or {}
+    local listPool = state.allItems or {}
+    local wholePool = EnsureAdaptivePoolRestored()
     local nowSys = time and time() or 0
     local totalDbCount = 0
     for _, rec in pairs(db) do if type(rec) == "table" then totalDbCount = totalDbCount + 1 end end
 
     local keys = {}
+    local gapMap = nil
     if activeFilter == "list" then
-      for _, id in ipairs(pool) do
+      for _, id in ipairs(listPool) do
         table.insert(keys, id)
       end
-    elseif activeFilter == "needed" then
-      for _, id in ipairs(pool) do
-        local rec = db[id]
-        local age = (rec and rec.updatedAt and nowSys > 0) and math.max(0, nowSys - rec.updatedAt) or 999999
-        local conf = rec and ComputeConfidence(rec, nowSys) or 0
-        if not rec or age >= FRESH_OK_SEC or conf < 70 or (rec.scans or 0) < 5 then
-          table.insert(keys, id)
+    elseif activeFilter == "whole" then
+      for _, id in ipairs(wholePool) do
+        table.insert(keys, id)
+      end
+    elseif activeFilter == "gaps" then
+      gapMap = {}
+      local fsObj = NS.lastFullScan or ForeverSniperDB.fullScan
+      if fsObj and type(fsObj.items) == "table" then
+        local rows = {}
+        for id, a in pairs(fsObj.items) do
+          if type(a) == "table" and (a.depth or 0) >= 5 and (a.tiers or 0) >= 3 and (a.p2 or 0) > (a.p1 or 0) and (a.p1 or 0) * (a.q1 or 0) >= 5000 then
+            local gapPct = ((a.p2 - a.p1) / a.p1) * 100
+            rows[#rows + 1] = { id = id, gapPct = gapPct, a = a }
+          end
+        end
+        table.sort(rows, function(x, y) return x.gapPct > y.gapPct end)
+        for i = 1, math.min(50, #rows) do
+          local r = rows[i]
+          keys[#keys + 1] = r.id
+          gapMap[r.id] = r
         end
       end
     else
       for id, rec in pairs(db) do
         if type(rec) == "table" then
-          local keep = true
-          if activeFilter == "ready" then
-            local age = (rec.updatedAt and nowSys > 0) and math.max(0, nowSys - rec.updatedAt) or 999999
-            keep = (age < FRESH_OK_SEC and ComputeConfidence(rec, nowSys) >= 70 and (rec.scans or 0) >= 5)
-          end
-          if keep then table.insert(keys, id) end
+          table.insert(keys, id)
         end
       end
     end
 
-    table.sort(keys, function(a, b)
-      local ra, rb = db[a], db[b]
-      local va, vb = 0, 0
-      if radarSortCol == 3 then
-        va = ra and (ra.p2 or ra.p1) or 0
-        vb = rb and (rb.p2 or rb.p1) or 0
-      elseif radarSortCol == 4 then
-        va = ra and (ra.updatedAt or 0) or 0
-        vb = rb and (rb.updatedAt or 0) or 0
-      else
-        va = ra and ComputeConfidence(ra, nowSys) or -1
-        vb = rb and ComputeConfidence(rb, nowSys) or -1
-      end
-      if va ~= vb then return radarSortAsc and (va < vb) or (va > vb) end
-      return a < b
-    end)
+    if activeFilter ~= "gaps" then
+      table.sort(keys, function(a, b)
+        local ra, rb = db[a], db[b]
+        local va, vb = 0, 0
+        if radarSortCol == 3 then
+          va = ra and (ra.p2 or ra.p1) or 0
+          vb = rb and (rb.p2 or rb.p1) or 0
+        elseif radarSortCol == 4 then
+          va = ra and (ra.updatedAt or 0) or 0
+          vb = rb and (rb.updatedAt or 0) or 0
+        else
+          if activeFilter == "whole" then
+            local _, ta = ComputeTargetScans(ra)
+            local _, tb = ComputeTargetScans(rb)
+            va = ta * 100000 + ((ra and ra.vDrain) or 0) * 100 + (ra and ComputeConfidence(ra, nowSys) or -1)
+            vb = tb * 100000 + ((rb and rb.vDrain) or 0) * 100 + (rb and ComputeConfidence(rb, nowSys) or -1)
+          else
+            va = ra and ComputeConfidence(ra, nowSys) or -1
+            vb = rb and ComputeConfidence(rb, nowSys) or -1
+          end
+        end
+        if va ~= vb then return radarSortAsc and (va < vb) or (va > vb) end
+        return a < b
+      end)
+    end
 
     for _, r in ipairs(radarRows) do r:Hide() end
     local wl = ForeverSniperDB.watchlist or {}
@@ -1265,12 +1593,20 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
       row.name:SetText(isActiveRow and ("|cff38bdf8>|r " .. displayName) or displayName)
       row.name:SetTextColor(r or 0.9, g or 0.9, b or 0.9)
 
-      if rec then
+      if activeFilter == "gaps" and gapMap and gapMap[id] then
+        local gRec = gapMap[id]
+        local a = gRec.a
+        row.barFill:Hide()
+        row.status:SetText(string.format("|cffc084fc+%d%%|r |cff94a3b8×%d|r", math.floor(gRec.gapPct + 0.5), a.q1 or 1))
+        row.floor:SetText(a.p1 and a.p1 > 0 and NS.FormatCoins(a.p1) or "|cff475569—|r")
+        row.fresh:SetText(string.format("|cff38bdf8%d шт|r", a.depth or 0))
+      elseif rec then
         local conf = ComputeConfidence(rec, nowSys)
         local scans = rec.scans or 0
+        local tScans, tier = ComputeTargetScans(rec)
         local _, ageShort, ageSec = FormatAgeBadge(rec.updatedAt, nowSys)
         local isStale = (ageSec >= FRESH_OK_SEC)
-        local isReliable = (not isStale and conf >= 70 and scans >= 5)
+        local isReliable = (not isStale and scans >= tScans and (tier == 0 or conf >= 70))
 
         if conf > 0 then
           row.barFill:ClearAllPoints()
@@ -1290,23 +1626,27 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
         end
 
         if isActiveRow then
-          row.status:SetText("|cff38bdf8СКАН...|r")
+          row.status:SetText("|cff38bdf8Сканирую...|r")
         elseif isStale then
           row.status:SetText("|cfff59e0bУстарело|r")
         elseif isReliable then
-          row.status:SetText(string.format("|cff10b981Готово · %d%%|r", conf))
+          row.status:SetText(string.format("|cff10b981Готово (%d%%)|r", conf))
         else
-          row.status:SetText(string.format("|cff38bdf8Сбор %d/5|r", math.min(5, scans)))
+          row.status:SetText(string.format("|cff38bdf8Замер %d/%d|r", math.min(tScans, scans), tScans))
         end
 
         local floorP = rec.p2 or rec.p1 or 0
         row.floor:SetText(floorP > 0 and NS.FormatCoins(floorP) or "|cff475569—|r")
 
-        local ageCol = ageSec < FRESH_LIVE_SEC and "|cff10b981" or (ageSec < FRESH_OK_SEC and "|cff38bdf8" or (ageSec < STALE_SECONDS and "|cfff59e0b" or "|cfff43f5e"))
-        row.fresh:SetText(ageCol .. ageShort .. "|r")
+        if (rec.vDrain or 0) >= 1 and not isStale then
+          row.fresh:SetText(string.format("|cff10b981%d/ч|r", math.floor(rec.vDrain + 0.5)))
+        else
+          local ageCol = ageSec < FRESH_LIVE_SEC and "|cff10b981" or (ageSec < FRESH_OK_SEC and "|cff38bdf8" or (ageSec < STALE_SECONDS and "|cfff59e0b" or "|cfff43f5e"))
+          row.fresh:SetText(ageCol .. ageShort .. "|r")
+        end
       else
         row.barFill:Hide()
-        row.status:SetText(isActiveRow and "|cff38bdf8СКАН...|r" or "|cff475569Нет данных|r")
+        row.status:SetText(isActiveRow and "|cff38bdf8Сканирую...|r" or "|cff475569Ожидает|r")
         row.floor:SetText("|cff475569—|r")
         row.fresh:SetText("|cff475569—|r")
       end
@@ -1325,18 +1665,18 @@ if NS.presetBar and NS.CreateFlatButton and NS.FLAT_BACKDROP then
 
     rContent:SetHeight(math.max(240, y))
     if #keys == 0 then
-      if activeFilter == "list" then
+      if activeFilter == "whole" or activeFilter == "gaps" then
+        rEmptyTitle:SetText("|cffc084fcСрез всего аукциона ещё не выполнен|r")
+        rEmpty:SetText("|cff94a3b8Нажмите фиолетовую кнопку «СРЕЗ ВСЕГО АХ» внизу (~15 сек), чтобы увидеть Топ-80 рынков и разрывы цен|r")
+      elseif activeFilter == "list" then
         rEmptyTitle:SetText("|cff38bdf8Список для сканирования пуст|r")
-        rEmpty:SetText("|cff94a3b8Выберите шаблон сверху или загрузите список через Импорт на левой панели|r")
-      elseif activeFilter == "needed" then
-        rEmptyTitle:SetText("|cff10b981Все товары в списке достоверно собраны!|r")
-        rEmpty:SetText("|cff94a3b8Откройте «Детали рынка» внизу, чтобы увидеть все метрики и экспортировать|r")
+        rEmpty:SetText("|cff94a3b8Выберите шаблон сверху или нажмите «СРЕЗ ВСЕГО АХ» внизу|r")
       elseif totalDbCount > 0 then
         rEmptyTitle:SetText("|cff38bdf8Нет совпадений по фильтру|r")
-        rEmpty:SetText("|cff94a3b8Переключите фильтр на «Вся база» или «Список» выше|r")
+        rEmpty:SetText("|cff94a3b8Переключите вкладку выше на «Весь АХ» или «База»|r")
       else
         rEmptyTitle:SetText("|cff38bdf8База разведки пока пуста|r")
-        rEmpty:SetText("|cff94a3b8Нажмите «СКАНИРОВАТЬ СПИСОК» внизу, чтобы собрать живые цены и ликвидность|r")
+        rEmpty:SetText("|cff94a3b8Нажмите «СРЕЗ ВСЕГО АХ» или «СКАН СПИСКА» внизу|r")
       end
       rEmptyWrap:Show()
     else

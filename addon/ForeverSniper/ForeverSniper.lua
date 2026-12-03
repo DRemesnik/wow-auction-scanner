@@ -323,9 +323,12 @@ do
     end
     local ik = GetCachedItemKey(itemID)
     local info = C_AuctionHouse and C_AuctionHouse.GetItemKeyInfo and ik and C_AuctionHouse.GetItemKeyInfo(ik)
-    local realName = (info and info.itemName) or (GetItemInfo and GetItemInfo(itemID))
+    local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local infoName, _, infoQuality
+    if getInfo then infoName, _, infoQuality = getInfo(itemID) end
+    local realName = (info and info.itemName) or infoName
     local name = realName or ("Item #" .. tostring(itemID))
-    local quality = (info and info.quality) or (select(3, GetItemInfo(itemID))) or 1
+    local quality = (info and info.quality) or infoQuality or 1
     local r, g, b = 0.88, 0.91, 0.96
     if ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality] then
       local qc = ITEM_QUALITY_COLORS[quality]
@@ -1311,6 +1314,7 @@ scannerPoolInfo:SetJustifyH("RIGHT")
 scannerPoolInfo:SetText("|cff38bdf8Весь список: 0 поз.|r |cff64748b· без покупок|r")
 scannerPoolInfo:Hide()
 f._scannerPoolInfo = scannerPoolInfo
+f._presetPickerBtn = presetPickerBtn
 wlSaveBtn:HookScript("OnEnter", function(self)
   if not GameTooltip then return end
   local ap = ForeverSniperDB.activePreset
@@ -1836,6 +1840,7 @@ local function ApplyScanModeLayout()
   if isScanner then
     -- Dedicated Scanner Workspace: hide ALL sniper-specific chrome
     cfgCard:Hide()
+    presetBar:Hide()
     addToggleBtn:Hide()
     wlSaveBtn:Hide()
     wlBox:Hide()
@@ -1843,14 +1848,10 @@ local function ApplyScanModeLayout()
     execRow:Hide()
     if f._liveStrip then f._liveStrip:Hide() end
     buyBtn:Hide()
-    if f._scannerPoolInfo then
-      local poolCnt = #(state.allItems or {})
-      f._scannerPoolInfo:SetText(string.format("|cff38bdf8Весь список: %d поз.|r |cff64748b· без покупок|r", poolCnt))
-      f._scannerPoolInfo:Show()
-    end
+    if f._scannerPoolInfo then f._scannerPoolInfo:Hide() end
     if f._scannerView then
       f._scannerView:ClearAllPoints()
-      f._scannerView:SetPoint("TOPLEFT", presetBar, "BOTTOMLEFT", 0, -6)
+      f._scannerView:SetPoint("TOPLEFT", presetBar, "TOPLEFT", 0, 0)
       f._scannerView:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 14)
       f._scannerView:Show()
       if NS.SetScannerMiniMode then NS.SetScannerMiniMode(false) end
@@ -1862,6 +1863,8 @@ local function ApplyScanModeLayout()
     if f._scannerView then f._scannerView:Hide() end
     if NS.SetScannerMiniMode then NS.SetScannerMiniMode(false) end
     if f._scannerPoolInfo then f._scannerPoolInfo:Hide() end
+    presetBar:Show()
+    if presetPickerBtn then presetPickerBtn:Show() end
     addToggleBtn:Show()
     wlBox:Show()
     dealCard:Show()
@@ -3955,6 +3958,9 @@ UpdateStatus = function()
   if not state.ahOpen then
     statusText:SetText(DOT_AMBER .. " |cfff59e0bНет окна АХ|r")
     statusPill:SetBackdropBorderColor(0.96, 0.62, 0.04, 0.55)
+  elseif state.fullScanBusy then
+    statusText:SetText("|cffc084fc•|r |cffc084fcСрез АХ...|r")
+    statusPill:SetBackdropBorderColor(0.66, 0.33, 0.97, 0.85)
   elseif state.throttled then
     statusText:SetText(DOT_AMBER .. " |cfff59e0bПауза АХ...|r")
     statusPill:SetBackdropBorderColor(0.96, 0.62, 0.04, 0.7)
@@ -4152,6 +4158,8 @@ local function SetPendingDeal(deal)
   local wasReady = state.pendingDeal and state.pendingDeal.stage == "ready"
   if not deal.foundAt then deal.foundAt = GetTime() end
   state.pendingDeal = deal
+  -- Fire audio alert FIRST (before UI layout/text redraws) for lowest Start reaction latency
+  if not wasReady then PlayDealAlert() end
   local icon, itemName, r, g, b, coloredName = GetItemVisuals(deal.itemID)
   itemName = deal.name or itemName
   if f._dealIconFrame and f._dealIconTex then
@@ -4199,7 +4207,6 @@ local function SetPendingDeal(deal)
   RefreshBuyButtonText()
 
   if not wasReady then
-    PlayDealAlert()
     RecordTelemetryDip(deal.itemID, deal.unitPrice, itemName)
   end
 end
@@ -4452,7 +4459,7 @@ local function SendTargetQuery()
   local rotated = false
   local targetID = ForeverSniperDB.selectedID
   if state.scanMode == "scanner" then
-    local pool = state.allItems or {}
+    local pool = (state.adaptiveActive and state.adaptivePool and #state.adaptivePool > 0) and state.adaptivePool or (state.allItems or {})
     if #pool == 0 then return end
     state.scannerVisited = state.scannerVisited or {}
     local pickedID, pickedIdx
@@ -5285,7 +5292,7 @@ do
     LoadPresetByName(nil)
   end)
 
-  presetPickerBtn:SetScript("OnClick", function()
+  NS.TogglePresetMenu = function(anchor)
     if ForeverSniperDB.autoScan then return end
     if menu:IsShown() then
       menu:Hide()
@@ -5293,9 +5300,13 @@ do
       if f._closePopovers then f._closePopovers(menu) end
       RenderPresetMenu()
       menu:ClearAllPoints()
-      menu:SetPoint("TOPLEFT", presetPickerBtn, "BOTTOMLEFT", 0, -2)
+      menu:SetPoint("TOPLEFT", anchor or presetPickerBtn, "BOTTOMLEFT", 0, -2)
       menu:Show()
     end
+  end
+
+  presetPickerBtn:SetScript("OnClick", function()
+    NS.TogglePresetMenu(presetPickerBtn)
   end)
 end
 
@@ -5835,25 +5846,28 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
       local deal = state.pendingDeal
       local unitP = tonumber(arg1)
       local totP = tonumber(arg2)
-      local effUnit = (unitP and unitP > 0) and unitP or ((totP and totP > 0 and (deal.qty or 1) > 0) and math.ceil(totP / math.max(1, deal.qty or 1)) or nil)
+      local avgUnit = (totP and totP > 0 and (deal.qty or 1) > 0) and math.ceil(totP / math.max(1, deal.qty or 1)) or nil
+      local effUnit = avgUnit or ((unitP and unitP > 0) and unitP or nil)
       if (effUnit and deal.maxPrice and effUnit > deal.maxPrice) or (totP and totP > 0 and GetMoney and totP > (GetMoney() or 0)) then
-        deal.endAt = GetTime()
+        local nowOver = GetTime()
+        deal.endAt = nowOver
         if f._recordDealStat then f._recordDealStat(deal, "OVER_LIMIT", effUnit or totP) end
-        if f._logEvent then f._logEvent("OVER_LIMIT", deal.itemID, deal.qty, effUnit or totP) end
+        if f._logEvent then f._logEvent("OVER_LIMIT", deal.itemID, deal.qty, effUnit or totP, string.format("avg=%d;top=%d", avgUnit or 0, unitP or 0)) end
         state.sessionBuys.lastOutcome = DOT_RED .. " |cfff43f5eЦена выросла или не хватает золота — отмена|r"
         RefreshSessionBar()
-        state.pauseScanUntil = 0
+        -- 150ms token-bucket breather after OVER_LIMIT prevents Blizzard AH queue throttling (keeps QUOTE ~250-350ms)
+        state.pauseScanUntil = nowOver + 0.15
         ClearPendingDeal(false, true)
         state.queryInFlight = false
-        state.lastRespAt = 0
-        state.lastQueryAt = 0
-        TryInstantNextQuery()
         return
       end
       deal.quotedTotal = totP
       local wasReady = deal.quoteReady
       deal.quoteReady = true
-      if not wasReady then deal.quoteAt = GetTime() end
+      if not wasReady then
+        deal.quoteAt = GetTime()
+        if IsSoundEnabled() and PlaySound then pcall(PlaySound, 8959, "Master") end
+      end
       if deal.confirmAt then
         state.lastQuoteMs = math.max(1, math.floor((GetTime() - deal.confirmAt) * 1000 + 0.5))
         if not wasReady and f._calQuote then f._calQuote(state.lastQuoteMs) end
@@ -5864,9 +5878,6 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
         f._flashQuoteReady()
       else
         dealBadge:SetText(DOT_GREEN .. " |cff10b981БРОНЬ ГОТОВА - ЖМИТЕ ПОДТВЕРДИТЬ!|r")
-      end
-      if not wasReady and IsSoundEnabled() and PlaySound then
-        pcall(PlaySound, 8959, "Master")
       end
       if not wasReady and f._logEvent then f._logEvent("QUOTE", deal.itemID, deal.qty, totP or deal.unitPrice, state.lastQuoteMs and ("ms=" .. state.lastQuoteMs) or nil) end
     end
@@ -5938,7 +5949,7 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
       state.lastRespAt = respNow
       if f._calScanRtt then f._calScanRtt(rtt) end
     end
-    if state.scanMode == "scanner" and itemID and ForeverSniperDB.watchlist[itemID] then
+    if state.scanMode == "scanner" and itemID then
       if NS.OnScannerCommodity then NS.OnScannerCommodity(itemID) end
       TryInstantNextQuery()
       if f._radarBox and f._radarBox:IsShown() and NS.RenderInlineRadar then
@@ -6034,16 +6045,17 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
       dealObj.chosenQty = f._getAffordableQty and f._getAffordableQty(dealObj, preMax) or math.max(1, preMax)
       SetPendingDeal(dealObj)
     else
-      -- Passive liquidity sample runs even when price is steady (rate-limited to 15s/item inside OnPassiveSample)
-      if not state.pendingDeal and NS.OnPassiveSample then NS.OnPassiveSample(itemID, true, nil) end
       -- Fast zero-redraw exit when no deal is active and this item's state hasn't changed
       if not state.pendingDeal and prevSeen and prevLowest == lowestSeen and prevAvail == 0 then
         TryInstantNextQuery()
+        -- Passive liquidity sample runs strictly AFTER next AH query is already on the wire (15s/item cap)
+        if NS.OnPassiveSample then NS.OnPassiveSample(itemID, true, nil) end
         return
       end
-      -- Send next AH query FIRST before UI redraws so main-thread UI work never delays scanning
+      -- Send next AH query FIRST before UI redraws & passive sample so main-thread work never delays scanning
       state.pendingDeal = nil
       TryInstantNextQuery()
+      if NS.OnPassiveSample then NS.OnPassiveSample(itemID, true, nil) end
       ClearPendingDeal(true)
       state.lastDisplayedDealItem = itemID
       if f._updateWatchlistRowLive then f._updateWatchlistRowLive(itemID) else RenderWatchlist() end
@@ -6058,7 +6070,7 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
       state.lastRespAt = respNow
       if f._calScanRtt then f._calScanRtt(rtt) end
     end
-    if state.scanMode == "scanner" and itemID and ForeverSniperDB.watchlist[itemID] then
+    if state.scanMode == "scanner" and itemID then
       if NS.OnScannerItem then NS.OnScannerItem(arg1, itemID) end
       TryInstantNextQuery()
       if f._radarBox and f._radarBox:IsShown() and NS.RenderInlineRadar then
@@ -6203,7 +6215,21 @@ SlashCmdList["FOREVERSNIPER"] = ToggleSniperWindow
 
 SLASH_FOREVERSNIPERLOG1 = "/gblog"
 SlashCmdList["FOREVERSNIPERLOG"] = function(msg)
-  if type(msg) == "string" and msg:lower():find("clear", 1, true) then
+  local low = type(msg) == "string" and msg:lower() or ""
+  if low:find("live", 1, true) then
+    if low:find("off", 1, true) or low:find("0", 1, true) then
+      ForeverSniperDB.chatRaceLog = false
+      print("|cff94a3b8Goblin Broker [Лог]:|r live-логи в чат |cfff43f5eвыключены|r.")
+    elseif low:find("on", 1, true) or low:find("1", 1, true) then
+      ForeverSniperDB.chatRaceLog = true
+      print("|cff10b981Goblin Broker [Лог]:|r live-логи в чат |cff10b981включены|r.")
+    else
+      ForeverSniperDB.chatRaceLog = (ForeverSniperDB.chatRaceLog == false)
+      print("|cff38bdf8Goblin Broker [Лог]:|r live-логи в чат " .. (ForeverSniperDB.chatRaceLog and "|cff10b981включены|r." or "|cfff43f5eвыключены|r."))
+    end
+    return
+  end
+  if low:find("clear", 1, true) then
     ForeverSniperDB.eventLog = { head = 0, entries = {} }
     print("|cff10b981Goblin Broker [Лог]:|r журнал событий очищен.")
     return
