@@ -55,11 +55,15 @@ jobs:
           TAG: ${{ steps.build.outputs.tag }}
           ZIP_NAME: ${{ steps.build.outputs.zip_name }}
         run: |
+          ASSETS=("${ZIP_NAME}")
+          if [ -f "desktop/GoblinBrokerDesktop.exe" ]; then
+            ASSETS+=("desktop/GoblinBrokerDesktop.exe")
+          fi
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "${ZIP_NAME}" --clobber
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
             gh release edit "${TAG}" --title "Goblin Broker: Forever ${TAG}" --notes-file release_notes.md
           else
-            gh release create "${TAG}" "${ZIP_NAME}" \
+            gh release create "${TAG}" "${ASSETS[@]}" \
               --title "Goblin Broker: Forever ${TAG}" \
               --notes-file release_notes.md \
               --latest
