@@ -570,15 +570,24 @@ def build_dashboard_data(
                 all_item_names[fid] = fname
 
         history_map: dict[int, list[list]] = {}
-        hist_sql = """
+        # Cap embedded chart history to the most recent 10 days (240h) so index.html stays compact forever
+        from datetime import timedelta as _td
+        try:
+            _latest_dt = datetime.fromisoformat(str(latest_snap["captured_at"]).replace("Z", "+00:00"))
+        except Exception:
+            _latest_dt = ref_now
+        _hist_cutoff = (_latest_dt - _td(days=10)).isoformat()
+        _hist_where = "WHERE s.captured_at >= ?" + (" AND s.house_id = ?" if house_id is not None else "")
+        _hist_params = (_hist_cutoff, house_id) if house_id is not None else (_hist_cutoff,)
+        hist_sql = f"""
             SELECT o.item_id, s.captured_at, o.min_unit_price_copper,
                    o.p25_unit_price_copper, o.median_unit_price_copper, o.total_available
             FROM auction_observations o
             JOIN snapshots s ON s.snapshot_id = o.snapshot_id
-            {where_clause}
+            {_hist_where}
             ORDER BY s.captured_at ASC, s.snapshot_id ASC
-        """.format(where_clause="WHERE s.house_id = ?" if house_id is not None else "")
-        hist_rows = conn.execute(hist_sql, (house_id,) if house_id is not None else ()).fetchall()
+        """
+        hist_rows = conn.execute(hist_sql, _hist_params).fetchall()
         for hr in hist_rows:
             history_map.setdefault(int(hr["item_id"]), []).append(
                 [

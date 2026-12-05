@@ -40,7 +40,9 @@ jobs:
           if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
             git fetch origin gh-pages --depth=1
             git worktree add _pages origin/gh-pages
-            if [ -f _pages/ah_tracker.sqlite ]; then
+            if [ -f _pages/ah_tracker.sqlite.gz ]; then
+              gzip -dc _pages/ah_tracker.sqlite.gz > data/ah_tracker.sqlite
+            elif [ -f _pages/ah_tracker.sqlite ]; then
               cp _pages/ah_tracker.sqlite data/ah_tracker.sqlite
             fi
             if [ -f _pages/live_telemetry.json ]; then
@@ -70,17 +72,37 @@ jobs:
             python -m tracker.cli fetch-api
           fi
 
-      - name: Publish dashboard and DB to gh-pages
+      - name: Prune DB older than 14 days and publish to gh-pages
         run: |
+          python - <<'PY'
+          import sqlite3
+          conn = sqlite3.connect("data/ah_tracker.sqlite")
+          cur = conn.cursor()
+          cur.execute("""
+              DELETE FROM auction_observations
+              WHERE snapshot_id IN (
+                  SELECT snapshot_id FROM snapshots
+                  WHERE captured_at < datetime('now', '-14 days')
+              )
+          """)
+          cur.execute("DELETE FROM snapshots WHERE captured_at < datetime('now', '-14 days')")
+          conn.commit()
+          cur.execute("VACUUM")
+          conn.close()
+          PY
+          gzip -c -6 data/ah_tracker.sqlite > _pages/ah_tracker.sqlite.gz
+          rm -f _pages/ah_tracker.sqlite
           cp data/dashboard.html _pages/index.html
-          cp data/ah_tracker.sqlite _pages/ah_tracker.sqlite
+          if [ -f data/live_telemetry.json ]; then
+            cp data/live_telemetry.json _pages/live_telemetry.json
+          fi
+          ls -lh _pages/index.html _pages/ah_tracker.sqlite.gz
           cd _pages
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add index.html ah_tracker.sqlite
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: update AH snapshot $(date -u +'%Y-%m-%d %H:%M UTC')"
-            git fetch origin gh-pages --depth=1
-            git rebase origin/gh-pages || true
-            git push origin HEAD:gh-pages
-          fi
+          git checkout --orphan gh-pages-fresh
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          git add index.html ah_tracker.sqlite.gz
+          if [ -f live_telemetry.json ]; then git add live_telemetry.json; fi
+          git commit -m "chore: update AH snapshot $(date -u +'%Y-%m-%d %H:%M UTC')"
+          git push --force origin HEAD:gh-pages
