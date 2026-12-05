@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import html
 import json
+import math
+import re
 import sqlite3
+import statistics
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
@@ -714,6 +717,20 @@ def build_dashboard_data(
         if cid not in included_ids and str(cid) not in extra_catalog:
             extra_catalog[str(cid)] = [cname, "", cqual or "COMMON", "Весь рынок"]
     transmutes = build_transmute_report(conn, ah_fee_rate=ah_fee_rate, history_days=7, now=ref_now)
+    p25_lookup = {it.item_id: (it.p25_copper or it.current_min_copper or 0) for it in items_out if (it.p25_copper or it.current_min_copper)}
+    live_items_map: dict[int, dict] = {}
+    for cand in (Path("data/live_telemetry.json"), Path(__file__).resolve().parents[2] / "data" / "live_telemetry.json"):
+        if cand.is_file():
+            try:
+                raw_lt = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(raw_lt, dict) and isinstance(raw_lt.get("items"), dict):
+                    for lk, lv in raw_lt["items"].items():
+                        if isinstance(lv, dict):
+                            live_items_map[int(lk)] = lv
+                    break
+            except Exception:
+                pass
+    intel_data = _compute_intel_analytics(items_out, history_map, p25_lookup, live_items_map)
 
     return {
         "generated_at": ref_now.isoformat(),
@@ -723,6 +740,654 @@ def build_dashboard_data(
         "extra_catalog": extra_catalog,
         "history": history_map,
         "transmutes": transmutes,
+        "intel": intel_data,
+    }
+
+
+_DE_UNCOMMON_TABLE = (
+    (20, 10940, 2.0, 10938, 1.5, 10978),
+    (25, 10940, 3.5, 10939, 1.5, 10978),
+    (30, 11083, 2.0, 10998, 1.5, 11084),
+    (35, 11083, 3.5, 11082, 1.5, 11138),
+    (40, 11137, 2.0, 11134, 1.5, 11139),
+    (45, 11137, 3.5, 11135, 1.5, 11177),
+    (50, 11176, 2.0, 11174, 1.5, 11178),
+    (55, 11176, 3.5, 11175, 1.5, 14343),
+    (60, 16204, 2.0, 16202, 1.5, 14344),
+    (999, 16204, 3.5, 16203, 1.5, 14344),
+)
+_DE_RARE_SHARD = (
+    (25, 10978), (30, 11084), (35, 11138), (40, 11139),
+    (45, 11177), (50, 11178), (55, 14343), (999, 14344),
+)
+_DE_WEAPON_SLOTS = {"Одноручное", "Двуручное", "Правая рука", "Дальний бой", "Оружие"}
+_DE_EQUIP_SLOTS = _DE_WEAPON_SLOTS | {
+    "Голова", "Шея", "Плечо", "Спина", "Грудь", "Запястья",
+    "Кисти рук", "Пояс", "Ноги", "Ступни", "Палец", "Левая рука", "Щит",
+}
+_DE_MAT_SHORT = {
+    10940: "Странная пыль", 11083: "Пыль духа", 11137: "Пыль провидения",
+    11176: "Сонная пыль", 16204: "Пыль иллюзий",
+    10938: "Мал. маг. субст.", 10939: "Бол. маг. субст.",
+    10998: "Мал. астр. субст.", 11082: "Вел. астр. субст.",
+    11134: "Мал. таин. субст.", 11135: "Вел. таин. субст.",
+    11174: "Мал. субст. Пустоты", 11175: "Вел. субст. Пустоты",
+    16202: "Мал. вечн. субст.", 16203: "Вел. вечн. субст.",
+    10978: "Мал. мерц. осколок", 11084: "Бол. мерц. осколок",
+    11138: "Мал. свет. осколок", 11139: "Бол. свет. осколок",
+    11177: "Мал. светоз. осколок", 11178: "Бол. светоз. осколок",
+    14343: "Мал. сверк. осколок", 14344: "Бол. сверк. осколок",
+    20725: "Кристалл-источник",
+}
+_REQ_LVL_RE = re.compile(r"Требуется\s+(\d+)-й\s+уровень")
+
+
+def _parse_equip_meta(desc: str | None) -> tuple[bool, int | None, int, bool]:
+    """Return (is_weapon, ilvl_est, vendor_sp_copper, is_equip)."""
+    if not desc or not desc.startswith("{"):
+        return False, None, 0, False
+    try:
+        d = json.loads(desc)
+    except Exception:
+        return False, None, 0, False
+    sp = int(d.get("sp") or 0)
+    sl = str(d.get("sl") or "")
+    is_eq = sl in _DE_EQUIP_SLOTS
+    req_lvl: int | None = None
+    if is_eq:
+        for ln in d.get("l") or ():
+            m = _REQ_LVL_RE.search(str(ln.get("t") or ""))
+            if m:
+                req_lvl = int(m.group(1))
+                break
+    ilvl = (req_lvl + 5) if req_lvl is not None else None
+    return (sl in _DE_WEAPON_SLOTS), ilvl, sp, is_eq
+
+
+def _calc_de_ev(quality: str | None, is_weapon: bool, ilvl: int | None, p25_map: dict[int, int]) -> tuple[int, str]:
+    """Compute Classic WoW Disenchanting Expected Value in copper using live P25 mat prices."""
+    if not ilvl or quality not in ("UNCOMMON", "RARE"):
+        return 0, ""
+    if quality == "UNCOMMON":
+        row = next(r for r in _DE_UNCOMMON_TABLE if ilvl <= r[0])
+        _, d_id, d_avg, e_id, e_avg, s_id = row
+        w_d, w_e, w_s = (0.20, 0.75, 0.05) if is_weapon else (0.75, 0.20, 0.05)
+        ev = w_d * d_avg * p25_map.get(d_id, 0) + w_e * e_avg * p25_map.get(e_id, 0) + w_s * p25_map.get(s_id, 0)
+        lbl = _DE_MAT_SHORT.get(e_id if is_weapon else d_id, "Пыль/Субст.")
+        return int(round(ev)), lbl
+    s_id = next(r[1] for r in _DE_RARE_SHARD if ilvl <= r[0])
+    ev = p25_map.get(s_id, 0)
+    return int(round(ev)), _DE_MAT_SHORT.get(s_id, "Осколок")
+
+
+def _calc_velocity_and_sellability(it: DashboardItemRow, lv: dict | None, pts: list[list]) -> dict:
+    """Compute real Deals/Min (units/min), Market Size (gold/hr), Time-to-Sell (TTS), and LIVE Dip metrics."""
+    cur = it.current_min_copper or 0
+    p25 = it.p25_copper or cur
+    v_drain = float(lv.get("vDrain") or 0) if lv else 0.0
+    scans = int(lv.get("scans") or 0) if lv else 0
+    wall_qty = int(lv.get("wallQty") or 0) if lv else 0
+    p2_live = int(lv.get("p2") or lv.get("p1") or p25) if lv else p25
+    dips = max(int(lv.get("dips") or 0), int(lv.get("dipCount") or 0)) if lv else 0
+    dip_depth = float(lv.get("dipDepthAvg") or 0) if lv else 0.0
+    dip_dur = float(lv.get("dipDurAvg") or 0) if lv else 0.0
+    win_rate = lv.get("winRate") if (lv and lv.get("winRate") is not None) else None
+    cls_score = int(lv.get("cls") or 0) if lv else 0
+
+    is_live_vel = v_drain > 0
+    if is_live_vel:
+        vel_hr = v_drain
+        eff_wall = max(1, wall_qty if wall_qty > 0 else max(1, it.total_available // 3))
+        tts_min = round((eff_wall / max(0.1, vel_hr)) * 60.0, 1)
+    else:
+        # Estimate hourly turnover from negative Δ avail across snapshots
+        neg_drops: list[float] = []
+        if len(pts) >= 4:
+            for i in range(1, len(pts)):
+                da = pts[i - 1][4] - pts[i][4]
+                if da > 0:
+                    neg_drops.append(float(da))
+        if neg_drops:
+            vel_hr = round(sum(neg_drops) / max(1.0, len(pts) * 0.9), 2)
+        else:
+            vel_hr = round(max(0.05, it.total_available * (0.04 if it.liquidity_label == "Высокая" else 0.015)), 2)
+        tts_min = round((max(1, it.total_available * 0.35) / max(0.05, vel_hr)) * 60.0, 1)
+
+    units_per_min = round(vel_hr / 60.0, 2)
+    market_gold_hr = round((vel_hr * p2_live) / 10000.0, 1) if p2_live > 0 else 0.0
+
+    # Sellability 0..100 & human-readable TTS label
+    if tts_min <= 15:
+        sell_ease, tts_lbl, tts_tier = 96, f"~{max(1, int(round(tts_min)))}м", "instant"
+    elif tts_min <= 60:
+        sell_ease, tts_lbl, tts_tier = 80, f"~{int(round(tts_min))}м", "fast"
+    elif tts_min <= 240:
+        sell_ease, tts_lbl, tts_tier = 54, f"~{round(tts_min / 60.0, 1)}ч", "med"
+    else:
+        hrs = min(48, round(tts_min / 60.0, 1))
+        sell_ease, tts_lbl, tts_tier = 22, f">{int(round(hrs))}ч" if hrs >= 12 else f"~{hrs}ч", "slow"
+
+    if not is_live_vel:
+        sell_ease = min(sell_ease, 72 if it.liquidity_label == "Высокая" else 48 if it.liquidity_label == "Средняя" else 18)
+
+    dip_rate_pct = round(min(100.0, (dips / max(1, scans)) * 100.0), 1) if (dips > 0 and scans > 0) else 0.0
+    return {
+        "vel_hr": round(vel_hr, 1),
+        "units_per_min": units_per_min,
+        "market_gold_hr": market_gold_hr,
+        "is_live_vel": is_live_vel,
+        "tts_min": tts_min,
+        "tts_lbl": tts_lbl,
+        "tts_tier": tts_tier,
+        "sell_ease": sell_ease,
+        "dips": dips,
+        "dip_rate_pct": dip_rate_pct,
+        "dip_depth": round(dip_depth, 1),
+        "dip_dur": round(dip_dur, 1),
+        "win_rate": round(float(win_rate), 1) if win_rate is not None else None,
+        "scans": scans,
+        "cls": cls_score,
+        "p1_live": int(lv.get("p1") or 0) if lv else 0,
+        "p2_live": int(lv.get("p2") or 0) if lv else 0,
+    }
+
+
+def _compute_intel_analytics(
+    items_out: list[DashboardItemRow],
+    history_map: dict[int, list[list]],
+    p25_map: dict[int, int],
+    live_items_map: dict[int, dict] | None = None,
+) -> dict:
+    """Compute McKinsey-grade quant analytics for all 3 Pillars: Macro, Sniper (LIVE Dips + Deals/Min), Professions & DE."""
+    live_items_map = live_items_map or {}
+    liquid_items = [it for it in items_out if (it.current_min_copper or 0) > 0 and it.liquidity_label != "Низкая"]
+    # 1. MACRO MARKET PULSE
+    weighted_trends: list[tuple[float, float]] = []
+    breadth_up = breadth_down = breadth_flat = 0
+    at_floor_cnt = at_peak_cnt = 0
+    sector_acc: dict[str, dict] = {}
+    hour_buckets: list[list[float]] = [[] for _ in range(24)]
+
+    item_hist_stats: dict[int, dict] = {}
+
+    for it in items_out:
+        pts = history_map.get(it.item_id) or []
+        cur = it.current_min_copper or 0
+        if len(pts) >= 6 and cur > 0:
+            mins = sorted(p[1] for p in pts if p[1] > 0)
+            if len(mins) >= 6:
+                n = len(mins)
+                p10 = mins[max(0, int(n * 0.10))]
+                p20 = mins[max(0, int(n * 0.20))]
+                p50 = mins[n // 2]
+                p80 = mins[min(n - 1, int(n * 0.80))]
+                p90 = mins[min(n - 1, int(n * 0.90))]
+                vol_pct = round(((p90 - p10) / p10) * 100.0, 1) if p10 > 0 else 0.0
+                # Per-item hourly averages (UTC)
+                h_vals: dict[int, list[int]] = {}
+                for p in pts:
+                    try:
+                        hh = int(str(p[0])[11:13])
+                        if 0 <= hh < 24 and p[1] > 0:
+                            h_vals.setdefault(hh, []).append(p[1])
+                    except Exception:
+                        pass
+                h_avgs = {h: statistics.median(vs) for h, vs in h_vals.items() if vs}
+                best_buy_h = min(h_avgs, key=h_avgs.get) if h_avgs else None
+                best_sell_h = max(h_avgs, key=h_avgs.get) if h_avgs else None
+                item_hist_stats[it.item_id] = {
+                    "p10": p10, "p20": p20, "p50": p50, "p80": p80, "p90": p90,
+                    "vol_pct": vol_pct, "buy_h": best_buy_h, "sell_h": best_sell_h,
+                }
+                if it.liquidity_label != "Низкая":
+                    if cur <= p20:
+                        at_floor_cnt += 1
+                    elif cur >= p80:
+                        at_peak_cnt += 1
+                    if p50 > 0 and len(h_avgs) >= 8:
+                        for hh, mv in h_avgs.items():
+                            rel = ((mv - p50) / p50) * 100.0
+                            if -40.0 <= rel <= 40.0:
+                                hour_buckets[hh].append(rel)
+
+    for it in liquid_items:
+        tr = it.trend_pct
+        if tr is not None:
+            w = math.sqrt(max(1.0, ((it.current_min_copper or 0) * max(1, it.total_available)) / 10000.0))
+            weighted_trends.append((tr, w))
+            if tr >= 2.0:
+                breadth_up += 1
+            elif tr <= -2.0:
+                breadth_down += 1
+            else:
+                breadth_flat += 1
+        sec = it.profession_ru if (it.profession_ru and it.profession_ru != "—") else (it.group_label or "Весь рынок")
+        b = sector_acc.setdefault(sec, {"w_sum": 0.0, "tw_sum": 0.0, "up": 0, "cnt": 0, "floor": 0, "top_name": "", "top_tr": -999.0, "top_id": 0})
+        b["cnt"] += 1
+        st = item_hist_stats.get(it.item_id)
+        if st and (it.current_min_copper or 0) <= st["p20"]:
+            b["floor"] += 1
+        if tr is not None:
+            w = math.sqrt(max(1.0, ((it.current_min_copper or 0) * max(1, it.total_available)) / 10000.0))
+            b["w_sum"] += w
+            b["tw_sum"] += tr * w
+            if tr >= 2.0:
+                b["up"] += 1
+            if tr > b["top_tr"]:
+                b["top_tr"] = tr
+                b["top_name"] = it.name_ru
+                b["top_id"] = it.item_id
+
+    # Winsorized weighted median for Server Price Index (immune to +800% micro-item outliers)
+    price_index_7d = 0.0
+    if weighted_trends:
+        clipped = sorted((max(-40.0, min(40.0, t)), w) for t, w in weighted_trends)
+        tot_w = sum(w for _, w in clipped)
+        if tot_w > 0:
+            half_w = tot_w / 2.0
+            acc_w = 0.0
+            for t_val, w_val in clipped:
+                acc_w += w_val
+                if acc_w >= half_w:
+                    price_index_7d = round(t_val, 1)
+                    break
+    if price_index_7d >= 2.5:
+        regime = "ИНФЛЯЦИЯ · Держать товар"
+        regime_tone = "pos"
+    elif price_index_7d <= -2.5:
+        regime = "ДЕФЛЯЦИЯ · Ловить дно"
+        regime_tone = "neg"
+    else:
+        regime = "РАВНОВЕСИЕ · Точечный выбор"
+        regime_tone = "flat"
+
+    total_b = max(1, breadth_up + breadth_down + breadth_flat)
+    sectors_out = []
+    for sname, d in sector_acc.items():
+        if d["cnt"] < 3:
+            continue
+        avg_tr = round(d["tw_sum"] / d["w_sum"], 1) if d["w_sum"] > 0 else 0.0
+        sectors_out.append({
+            "name": sname,
+            "avg_trend": avg_tr,
+            "up_pct": round((d["up"] / max(1, d["cnt"])) * 100),
+            "cnt": d["cnt"],
+            "floor_cnt": d["floor"],
+            "top_name": d["top_name"],
+            "top_tr": round(d["top_tr"], 1) if d["top_tr"] > -900 else 0.0,
+            "top_id": d["top_id"],
+        })
+    sectors_out.sort(key=lambda x: x["avg_trend"], reverse=True)
+
+    hourly_global = [
+        round(statistics.median(b), 2) if len(b) >= 5 else 0.0
+        for b in hour_buckets
+    ]
+
+    # 2. SNIPER INTELLIGENCE & 5 TACTICS + 3. DISENCHANTING EV
+    # Pre-build Craft Reagent Link Map (reagent_id -> best profitable liquid craft using it)
+    craft_reagent_map: dict[int, tuple[str, int]] = {}
+    for it_c in items_out:
+        if it_c.is_craftable and (it_c.craft_profit_copper or 0) >= 2000 and it_c.liquidity_label != "Низкая" and it_c.reagents_list:
+            for rid, _rqty in it_c.reagents_list:
+                prev = craft_reagent_map.get(rid)
+                if prev is None or int(it_c.craft_profit_copper) > prev[1]:
+                    craft_reagent_map[rid] = (it_c.name_ru, int(it_c.craft_profit_copper))
+
+    sniper_rows: list[dict] = []
+    de_craft_rows: list[dict] = []
+    de_ah_rows: list[dict] = []
+
+    for it in items_out:
+        is_wep, ilvl, vendor_sp, is_eq = _parse_equip_meta(it.description_ru)
+        de_ev, de_lbl = _calc_de_ev(it.quality, is_wep, ilvl, p25_map) if is_eq else (0, "")
+        cur = it.current_min_copper or 0
+        p25 = it.p25_copper or cur
+        st = item_hist_stats.get(it.item_id)
+
+        # Craft -> Disenchant Shuffle
+        if is_eq and it.is_craftable and (it.craft_cost_copper or 0) > 0 and de_ev > 0:
+            de_net = int(round(de_ev * 0.95)) - int(it.craft_cost_copper)
+            if de_net >= 500:  # >= 5s net profit per craft->DE
+                de_roi = round((de_net / it.craft_cost_copper) * 100.0, 1)
+                de_craft_rows.append({
+                    "item_id": it.item_id,
+                    "name_ru": it.name_ru,
+                    "icon": it.icon_url or "",
+                    "quality": it.quality or "UNCOMMON",
+                    "profession": it.profession_ru or "—",
+                    "ilvl": ilvl or 0,
+                    "is_weapon": is_wep,
+                    "craft_cost": int(it.craft_cost_copper),
+                    "de_ev": de_ev,
+                    "net_profit": de_net,
+                    "roi": de_roi,
+                    "yield_lbl": de_lbl,
+                })
+
+        # AH -> Disenchant Arbitrage
+        if is_eq and cur > 0 and de_ev > 0:
+            de_net_ah = int(round(de_ev * 0.95)) - cur
+            if de_net_ah >= 500:
+                de_roi_ah = round((de_net_ah / cur) * 100.0, 1)
+                de_ah_rows.append({
+                    "item_id": it.item_id,
+                    "name_ru": it.name_ru,
+                    "icon": it.icon_url or "",
+                    "quality": it.quality or "UNCOMMON",
+                    "ilvl": ilvl or 0,
+                    "ah_min": cur,
+                    "de_ev": de_ev,
+                    "net_profit": de_net_ah,
+                    "roi": de_roi_ah,
+                    "avail": it.total_available,
+                    "yield_lbl": de_lbl,
+                })
+
+        # Sniper Tactics Classification (Fused with LIVE Addon Microstructure: Deals/Min, TTS, Dips, WinRate!)
+        if cur <= 0:
+            continue
+        lv = live_items_map.get(it.item_id)
+        pts = history_map.get(it.item_id) or []
+        vel = _calc_velocity_and_sellability(it, lv, pts)
+        floor_safe = max(vendor_sp, int(round(de_ev * 0.92)))
+        tactic: str | None = None
+        smart_cap = int(round(p25 * 0.85))
+        target_sell = p25
+        why = ""
+        ev_score = 0
+
+        # Priority 1: Real LIVE Addon Dip & Velocity Radar (proven deals/min + recorded dips!)
+        if vel["is_live_vel"] and (vel["dips"] >= 1 or vel["market_gold_hr"] >= 50.0):
+            live_floor = vel["p2_live"] if vel["p2_live"] > 0 else p25
+            depth_disc = max(0.12, min(0.30, (vel["dip_depth"] / 100.0) if vel["dip_depth"] >= 10 else 0.15))
+            smart_cap = max(1, int(round(live_floor * (1.0 - depth_disc))))
+            target_sell = live_floor
+            net_m = int(round(target_sell * 0.95)) - smart_cap
+            if net_m >= 50 or vel["dips"] >= 2:
+                tactic = "live_dips"
+                # Market Size (gold/hr) + Dip Frequency + Ease of Sale (TTS) + WinRate
+                size_pts = min(30, int(math.log10(max(1.0, vel["market_gold_hr"] + 1.0)) * 10))
+                dip_pts = min(30, int(math.log10(max(1.0, vel["dips"] + 1.0)) * 12) + int(min(10, vel["dip_rate_pct"] * 0.5)))
+                ease_pts = int(vel["sell_ease"] * 0.25)
+                wr_pts = int((vel["win_rate"] / 100.0) * 15) if vel["win_rate"] is not None else 7
+                ev_score = min(99, max(45, size_pts + dip_pts + ease_pts + wr_pts))
+                dur_part = f" · живёт {vel['dip_dur']:.0f}с" if vel["dip_dur"] > 0 else ""
+                wr_part = f" · WR {vel['win_rate']:.0f}%" if vel["win_rate"] is not None else ""
+                why = f"LIVE {vel['vel_hr']:.0f} шт/ч ({vel['market_gold_hr']:.0f} з/ч) · {vel['dips']} прос.{dur_part}{wr_part}"
+        elif floor_safe > 0 and cur < floor_safe and (floor_safe - cur) >= 500:
+            tactic = "floor_zero_risk"
+            smart_cap = floor_safe
+            target_sell = floor_safe
+            net_m = floor_safe - cur
+            ev_score = min(88, 68 + int(min(20, net_m / 1200)))
+            why = f"Ниже {'вендора' if vendor_sp >= de_ev * 0.92 else 'распыла (' + de_lbl + ')'} — 0% риска убытка"
+        elif it.liquidity_label != "Низкая":
+            p10 = st["p10"] if st else int(p25 * 0.85)
+            p20 = st["p20"] if st else int(p25 * 0.90)
+            p80 = st["p80"] if st else int(p25 * 1.10)
+            vol = st["vol_pct"] if st else 0.0
+            disc_p25 = ((p25 - cur) / p25) * 100.0 if p25 > 0 else 0.0
+            smart_cap = min(int(round(p25 * 0.85)), p10) if p10 > 0 else int(round(p25 * 0.85))
+            smart_cap = max(1, smart_cap)
+            net_m = int(round(p25 * 0.95)) - smart_cap
+
+            if disc_p25 >= 18.0 and (int(round(p25 * 0.95)) - cur) >= 2000 and it.total_available <= 80:
+                tactic = "wall_reset"
+                smart_cap = cur
+                target_sell = p25
+                net_m = int(round(p25 * 0.95)) - cur
+                ev_score = min(96, int(58 + min(22, disc_p25 * 0.8) + min(16, net_m / 2500)))
+                why = f"Спред к P25 -{disc_p25:.0f}% (выкуп стенки и релист на P25)"
+            elif it.liquidity_label == "Высокая" and it.total_available >= 20 and vol >= 10.0 and net_m >= 800:
+                tactic = "micro_flip"
+                target_sell = p25
+                ev_score = min(95, int(56 + min(22, vol * 0.65) + min(17, it.signal_score * 0.22)))
+                why = f"Высокий оборот ({it.total_available} шт.), амплитуда {vol:.0f}% — быстрый флип"
+            elif st and cur <= p20 and p80 > cur * 1.10 and (int(round(p80 * 0.95)) - cur) >= 1000:
+                tactic = "swing_dip"
+                smart_cap = cur
+                target_sell = p80
+                net_m = int(round(p80 * 0.95)) - cur
+                ev_score = min(93, int(52 + min(24, ((p80 - cur) / cur) * 55) + min(17, it.signal_score * 0.22)))
+                why = f"На 7д дне (P20), возврат к P80 даёт +{((p80 - cur) / cur) * 100:.0f}%"
+
+        if tactic:
+            # 1) Falling Knife Guard (24h trend <= -5% deepens smart_cap & flags risk)
+            tr_chk = float(it.trend_pct) if it.trend_pct is not None else 0.0
+            falling_knife = False
+            if tr_chk <= -5.0 and tactic != "floor_zero_risk":
+                falling_knife = True
+                extra_cut = min(0.15, abs(tr_chk) / 100.0)
+                smart_cap = max(1, int(round(smart_cap * (1.0 - extra_cut))))
+
+            net_margin = int(round(target_sell * 0.95)) - smart_cap if tactic != "floor_zero_risk" else (target_sell - cur)
+            margin_pct = round((net_margin / max(1, smart_cap)) * 100.0, 1)
+
+            # 2) Realized Sniper EV (Gold/hr per slot) & Profit per 1 Click
+            est_lot_qty = max(1, min(20, int(lv.get("q1") or 1))) if lv else max(1, min(5, it.total_available // 15))
+            if target_sell >= 100_000:  # >= 10g/unit items usually trade in 1-2 unit lots
+                est_lot_qty = min(est_lot_qty, 2)
+            deal_profit = max(0, net_margin * est_lot_qty)
+            if vel["is_live_vel"]:
+                dips_per_hr = min(12.0, max(0.35, (vel["dips"] / max(1, vel["scans"])) * 30.0)) if vel["dips"] > 0 else 0.45
+            else:
+                dips_per_hr = 0.40 if tactic in ("wall_reset", "floor_zero_risk") else 0.30
+            wr_eff = (vel["win_rate"] / 100.0) if vel["win_rate"] is not None else 0.55
+            tts_mult = 1.0 if vel["tts_min"] <= 30 else 0.85 if vel["tts_min"] <= 90 else 0.60 if vel["tts_min"] <= 240 else 0.30
+            knife_mult = 0.55 if falling_knife else 1.0
+            ev_gold_hr = round((dips_per_hr * deal_profit * wr_eff * tts_mult * knife_mult) / 10000.0, 1)
+
+            # 3) Competition Index (Low / Med / Bots)
+            if vel["win_rate"] is not None:
+                if vel["win_rate"] >= 65.0 or (vel["dip_dur"] >= 25.0 and vel["win_rate"] >= 50.0):
+                    comp_tier = "low"
+                elif vel["win_rate"] < 30.0 or (0 < vel["dip_dur"] < 8.0):
+                    comp_tier = "bots"
+                else:
+                    comp_tier = "med"
+            elif 0 < vel["dip_dur"] < 10.0:
+                comp_tier = "bots"
+            else:
+                comp_tier = "med"
+
+            # 4) Reagent -> Craft Link & Explicit Exit Strategy
+            craft_link = craft_reagent_map.get(it.item_id)
+            craft_target = craft_link[0] if craft_link else ""
+            if craft_target:
+                exit_kind = "craft"
+                exit_lbl = f"⚒ В крафт: {craft_target[:20]}"
+            elif vel["tts_tier"] in ("instant", "fast"):
+                exit_kind = "fast_p2"
+                exit_lbl = "⚡ Слить по p2-1c"
+            elif st and st["sell_h"] is not None and (st["vol_pct"] or 0) >= 12.0:
+                exit_kind = "hold_peak"
+                exit_lbl = "⏳ До пика"
+            elif it.total_available >= 60:
+                exit_kind = "stacks"
+                exit_lbl = "📦 Стаками ×20"
+            else:
+                exit_kind = "p25"
+                exit_lbl = "📌 Релист на P25"
+
+            sniper_rows.append({
+                "item_id": it.item_id,
+                "name_ru": it.name_ru,
+                "icon": it.icon_url or "",
+                "quality": it.quality or "COMMON",
+                "tactic": tactic,
+                "cur_min": vel["p1_live"] if vel["p1_live"] > 0 else cur,
+                "smart_cap": smart_cap,
+                "target_sell": target_sell,
+                "net_margin": net_margin,
+                "margin_pct": margin_pct,
+                "deal_profit": deal_profit,
+                "est_lot_qty": est_lot_qty,
+                "ev_gold_hr": ev_gold_hr,
+                "dips_per_hr": round(dips_per_hr, 2),
+                "wr_eff_pct": round(wr_eff * 100),
+                "tts_mult": tts_mult,
+                "knife_mult": knife_mult,
+                "falling_knife": falling_knife,
+                "trend_pct": round(tr_chk, 1),
+                "comp_tier": comp_tier,
+                "craft_target": craft_target,
+                "exit_kind": exit_kind,
+                "exit_lbl": exit_lbl,
+                "vol_pct": st["vol_pct"] if st else 0.0,
+                "buy_h": st["buy_h"] if st else None,
+                "sell_h": st["sell_h"] if st else None,
+                "avail": it.total_available,
+                "liquidity": it.liquidity_label,
+                "ev_score": ev_score,
+                "why": why,
+                "units_per_min": vel["units_per_min"],
+                "market_gold_hr": vel["market_gold_hr"],
+                "is_live_vel": vel["is_live_vel"],
+                "tts_lbl": vel["tts_lbl"],
+                "tts_tier": vel["tts_tier"],
+                "sell_ease": vel["sell_ease"],
+                "dips": vel["dips"],
+                "dip_rate_pct": vel["dip_rate_pct"],
+                "dip_depth": vel["dip_depth"],
+                "dip_dur": vel["dip_dur"],
+                "win_rate": vel["win_rate"],
+            })
+
+    # Balance tactical buckets ranked by Velocity (units/min = шт/м) first!
+    sniper_by_tactic: dict[str, list[dict]] = {}
+    for sr in sniper_rows:
+        sniper_by_tactic.setdefault(sr["tactic"], []).append(sr)
+    balanced_sniper: list[dict] = []
+    for tk, lim in (("live_dips", 45), ("micro_flip", 30), ("wall_reset", 30), ("swing_dip", 30), ("floor_zero_risk", 25)):
+        lst = sorted(sniper_by_tactic.get(tk, []), key=lambda x: (x["units_per_min"], x["dips"], x["ev_gold_hr"]), reverse=True)[:lim]
+        balanced_sniper.extend(lst)
+    balanced_sniper.sort(key=lambda x: (1 if x["tactic"] == "live_dips" else 0, x["units_per_min"], x["ev_gold_hr"]), reverse=True)
+    sniper_rows = balanced_sniper
+    de_craft_rows.sort(key=lambda x: (x["net_profit"], x["roi"]), reverse=True)
+    de_ah_rows.sort(key=lambda x: (x["net_profit"], x["roi"]), reverse=True)
+
+    # 3. PROFESSION REALISTIC P&L (Est. Gold / Day — strictly respects WoW Cooldowns!)
+    COOLDOWN_DAILY_CAP = {
+        14342: 0.25,   # Луноткань (4d CD)
+        12360: 0.50,   # Арканитовый слиток (47h CD)
+        251290: 0.50, 287011: 0.50, 900002: 0.50,  # Слиток легионита (47h CD)
+        15407: 0.33,   # Очищенная глубокоскальная соль (3d CD)
+        7076: 1.0, 7078: 1.0, 7080: 1.0, 7082: 1.0, 12803: 1.0, 12808: 1.0,  # Elemental transmutes (23h CD)
+    }
+    prof_acc: dict[str, list[dict]] = {}
+    top_crafts_all: list[dict] = []
+    for it in items_out:
+        if not it.is_craftable or not it.profession_ru or it.profession_ru == "—":
+            continue
+        prof_p = it.craft_profit_copper or 0
+        cost_p = it.craft_cost_copper or 0
+        if prof_p < 1500 or cost_p <= 0 or it.liquidity_label == "Низкая":
+            continue
+        _, _, _, is_eq = _parse_equip_meta(it.description_ru)
+        lv_c = live_items_map.get(it.item_id)
+        vel_c = _calc_velocity_and_sellability(it, lv_c, history_map.get(it.item_id) or [])
+        cd_cap = COOLDOWN_DAILY_CAP.get(it.item_id)
+        if cd_cap is not None:
+            est_daily = cd_cap
+            is_cd = True
+        elif vel_c["is_live_vel"]:
+            # Real addon vDrain: assume you capture 12% of hourly market flow over 4 active hours
+            est_daily = max(1, min(30, round(vel_c["vel_hr"] * 0.12 * 4.0)))
+            is_cd = False
+        elif is_eq:
+            est_daily = max(1, min(3, round(it.total_available * 0.08)))
+            is_cd = False
+        else:
+            est_daily = max(2, min(18, round(it.total_available * 0.10)))
+            is_cd = False
+        daily_gold = int(round(prof_p * est_daily))
+        rec = {
+            "item_id": it.item_id,
+            "name_ru": it.name_ru,
+            "icon": it.icon_url or "",
+            "quality": it.quality or "COMMON",
+            "profession": it.profession_ru,
+            "profit": prof_p,
+            "cost": cost_p,
+            "roi": it.roi_pct or 0.0,
+            "est_daily": est_daily,
+            "is_cd": is_cd,
+            "daily_gold": daily_gold,
+            "capital_day": int(round(cost_p * est_daily)),
+            "avail": it.total_available,
+            "liquidity": it.liquidity_label,
+            "score": it.signal_score,
+            "units_per_min": vel_c["units_per_min"],
+            "is_live_vel": vel_c["is_live_vel"],
+            "tts_lbl": vel_c["tts_lbl"],
+            "tts_tier": vel_c["tts_tier"],
+            "sell_ease": vel_c["sell_ease"],
+        }
+        prof_acc.setdefault(it.profession_ru, []).append(rec)
+        top_crafts_all.append(rec)
+
+    prof_ranking = []
+    for pname, recs in prof_acc.items():
+        recs.sort(key=lambda x: x["daily_gold"], reverse=True)
+        top5 = recs[:5]
+        daily_cap = sum(r["daily_gold"] for r in top5)
+        med_roi = round(statistics.median(r["roi"] for r in recs), 1)
+        best = top5[0]
+        if daily_cap >= 1_500_000:
+            verdict = "🔥 Топ-ферма"
+        elif daily_cap >= 450_000:
+            verdict = "✅ Стабильный доход"
+        elif daily_cap >= 120_000:
+            verdict = "⚠ Узкая ниша"
+        else:
+            verdict = "❄ Низкий оборот"
+        prof_ranking.append({
+            "profession": pname,
+            "profitable_cnt": len(recs),
+            "daily_gold": daily_cap,
+            "median_roi": med_roi,
+            "best_name": best["name_ru"],
+            "best_id": best["item_id"],
+            "best_profit": best["profit"],
+            "best_daily": best["daily_gold"],
+            "verdict": verdict,
+        })
+    prof_ranking.sort(key=lambda x: x["daily_gold"], reverse=True)
+    top_crafts_all.sort(key=lambda x: x["daily_gold"], reverse=True)
+
+    return {
+        "macro": {
+            "price_index_7d": price_index_7d,
+            "regime": regime,
+            "regime_tone": regime_tone,
+            "breadth_up": breadth_up,
+            "breadth_down": breadth_down,
+            "breadth_flat": breadth_flat,
+            "breadth_up_pct": round((breadth_up / total_b) * 100),
+            "breadth_down_pct": round((breadth_down / total_b) * 100),
+            "at_floor_cnt": at_floor_cnt,
+            "at_peak_cnt": at_peak_cnt,
+            "sectors": sectors_out[:12],
+            "hourly_global": hourly_global,
+        },
+        "sniper": {
+            "rows": sniper_rows,
+            "counts": {
+                "all": len(sniper_rows),
+                "live_dips": sum(1 for x in sniper_rows if x["tactic"] == "live_dips"),
+                "micro_flip": sum(1 for x in sniper_rows if x["tactic"] == "micro_flip"),
+                "wall_reset": sum(1 for x in sniper_rows if x["tactic"] == "wall_reset"),
+                "swing_dip": sum(1 for x in sniper_rows if x["tactic"] == "swing_dip"),
+                "floor_zero_risk": sum(1 for x in sniper_rows if x["tactic"] == "floor_zero_risk"),
+            },
+        },
+        "professions": {
+            "ranking": prof_ranking,
+            "top_crafts": top_crafts_all[:50],
+            "de_craft": de_craft_rows[:35],
+            "de_ah": de_ah_rows[:35],
+        },
     }
 
 
@@ -805,6 +1470,7 @@ def render_dashboard_html(data: dict) -> str:
     )
     extra_catalog_json = json.dumps(data.get("extra_catalog", {}), ensure_ascii=False)
     initial_live_json = json.dumps(data.get("initial_live"), ensure_ascii=False)
+    intel_json = json.dumps(data.get("intel") or {}, ensure_ascii=False)
     history_json = json.dumps(data.get("history", {}), ensure_ascii=False)
 
     profitable_crafts = sum(1 for it in data["items"] if (it.craft_profit_copper or 0) > 0 and it.liquidity_label != "Низкая")
@@ -979,29 +1645,30 @@ def render_dashboard_html(data: dict) -> str:
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g1' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23FEF08A'/%3E%3Cstop offset='55%25' stop-color='%23EAB308'/%3E%3Cstop offset='100%25' stop-color='%23B45309'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='7' fill='%230B0F17'/%3E%3Cpath d='M2 7 L11 11 L10 16 Z M30 7 L21 11 L22 16 Z' fill='url(%23g1)'/%3E%3Cpath d='M9.5 10 L22.5 10 L20.5 22.5 L16 28.5 L11.5 22.5 Z' fill='url(%23g1)'/%3E%3Cpath d='M11.5 14.5 L15 16 L12 17 Z' fill='%230B0F17'/%3E%3Cpath d='M15 21.5 L16 17 L17 21.5 Z' fill='%230B0F17'/%3E%3Ccircle cx='20' cy='15.5' r='4.2' fill='%23064E3B' stroke='%23FEF08A' stroke-width='1.6'/%3E%3Ccircle cx='20' cy='15.5' r='2.2' fill='%2334D399'/%3E%3Cpath d='M23 19 L23 25' stroke='%2334D399' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Fira+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
 <style>
   :root {{
-    --bg: #0B0F17; --rail: #101622; --card: #151C2B; --card-alt: #1C2538;
-    --border: #232D42; --border-strong: #334155;
-    --text: #F1F5F9; --muted: #94A3B8; --accent: #00B4D8; --accent-soft: rgba(0, 180, 216, 0.14);
-    --pos: #2AB86F; --neg: #F43F5E; --warn: #F59E0B; --purple: #8B5CF6;
+    --bg: #070A10; --rail: #0C111C; --card: #111827; --card-alt: #182235;
+    --border: rgba(148, 163, 184, 0.12); --border-strong: rgba(148, 163, 184, 0.24);
+    --text: #F8FAFC; --muted: #94A3B8; --accent: #38BDF8; --accent-soft: rgba(56, 189, 248, 0.13);
+    --pos: #10B981; --neg: #F43F5E; --warn: #F59E0B; --purple: #A78BFA;
   }}
-  * {{ box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #334155 #101622; }}
-  ::-webkit-scrollbar {{ width: 8px; height: 8px; }}
-  ::-webkit-scrollbar-track {{ background: #101622; border-left: 1px solid #1E293B; }}
-  ::-webkit-scrollbar-thumb {{ background: #334155; border-radius: 999px; border: 2px solid #101622; }}
-  ::-webkit-scrollbar-thumb:hover {{ background: #00B4D8; }}
-  ::-webkit-scrollbar-corner {{ background: #101622; }}
+  * {{ box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #273248 #0C111C; }}
+  ::-webkit-scrollbar {{ width: 7px; height: 7px; }}
+  ::-webkit-scrollbar-track {{ background: #0C111C; }}
+  ::-webkit-scrollbar-thumb {{ background: #273248; border-radius: 999px; border: 2px solid #0C111C; }}
+  ::-webkit-scrollbar-thumb:hover {{ background: #38BDF8; }}
+  ::-webkit-scrollbar-corner {{ background: #0C111C; }}
   body {{
     margin: 0;
-    font-family: "Fira Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    background: var(--bg);
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: radial-gradient(1100px 420px at 55% -120px, rgba(56, 189, 248, 0.08), transparent 65%), var(--bg);
     color: var(--text);
     line-height: 1.45;
     font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
   }}
-  .mono {{ font-family: "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace; }}
+  .mono {{ font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }}
   .shell {{ display: grid; grid-template-columns: 232px 1fr; min-height: 100vh; }}
   .rail {{
     background: var(--rail);
@@ -1063,9 +1730,15 @@ def render_dashboard_html(data: dict) -> str:
   .live-pill {{ display: inline-flex; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--border-strong); padding: 6px 12px; border-radius: 999px; font-size: 12px; color: var(--muted); }}
   .live-dot {{ width: 8px; height: 8px; border-radius: 50%; background: var(--pos); box-shadow: 0 0 10px var(--pos); animation: pulse 2.2s infinite; }}
   @keyframes pulse {{ 0%, 100% {{ opacity: 1; }} 50% {{ opacity: .45; }} }}
-  .content {{ padding: 16px 24px 36px; display: flex; flex-direction: column; gap: 16px; max-width: 2100px; width: 100%; margin: 0 auto; }}
-  .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 12px; }}
-  .card {{ background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 13px 15px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.03); }}
+  .content {{ padding: 14px 22px 32px; display: flex; flex-direction: column; gap: 14px; max-width: 2100px; width: 100%; margin: 0 auto; }}
+  .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 10px; }}
+  .card {{
+    background: linear-gradient(180deg, rgba(22, 30, 48, 0.92), rgba(15, 21, 35, 0.96));
+    border: 1px solid var(--border); border-radius: 11px; padding: 12px 15px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.04), 0 4px 18px rgba(0,0,0,0.22);
+  }}
+  .kpi-grid .card {{ transition: border-color .16s ease, transform .16s ease; }}
+  .kpi-grid .card:hover {{ border-color: var(--border-strong); transform: translateY(-1px); }}
   .dt-bento {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 12px; }}
   .dt-hex-big {{ font-family: "Fira Code", monospace; font-size: 24px; font-weight: 700; color: var(--text); }}
   .seg-bar {{ display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: #1E293B; gap: 2px; margin-bottom: 10px; }}
@@ -1093,13 +1766,14 @@ def render_dashboard_html(data: dict) -> str:
   .sig-snipe {{ background: rgba(0, 180, 216, 0.14); color: #00B4D8; border: 1px solid rgba(0, 180, 216, 0.38); }}
   .sig-low {{ background: rgba(245, 158, 11, 0.14); color: #F59E0B; border: 1px solid rgba(245, 158, 11, 0.38); }}
   .sig-bad {{ background: rgba(239, 68, 68, 0.12); color: #EF4444; border: 1px solid rgba(239, 68, 68, 0.32); }}
-  .workspace-split {{ display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(460px, 560px); gap: 16px; align-items: start; }}
-  #inspectorSection {{ position: sticky; top: 68px; }}
-  .inspector-grid {{ display: flex; flex-direction: column; gap: 12px; }}
-  .insp-metrics {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }}
-  .insp-kv {{ background: var(--rail); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; }}
-  .insp-k {{ font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }}
-  .insp-v {{ font-family: "Fira Code", monospace; font-size: 14px; font-weight: 600; margin-top: 3px; }}
+  .workspace-split {{ display: flex; flex-direction: column; gap: 16px; }}
+  #inspectorSection {{ position: static; }}
+  .inspector-grid {{ display: grid; grid-template-columns: minmax(0, 1.58fr) minmax(380px, 465px); gap: 14px; align-items: stretch; }}
+  #inspectorSection.dock-collapsed .inspector-grid {{ display: none; }}
+  .insp-metrics {{ display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }}
+  .insp-kv {{ background: var(--rail); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; }}
+  .insp-k {{ font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }}
+  .insp-v {{ font-family: "JetBrains Mono", monospace; font-size: 13.5px; font-weight: 600; margin-top: 2px; }}
   .prof-tabs-wrap {{ position: relative; display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }}
   .prof-tabs {{ display: flex; gap: 6px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; scroll-behavior: smooth; flex: 1; min-width: 0; padding: 2px 0; }}
   .prof-tabs::-webkit-scrollbar {{ display: none; }}
@@ -1123,20 +1797,28 @@ def render_dashboard_html(data: dict) -> str:
   .btn {{ background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 12.5px; font-weight: 500; transition: all .14s ease; font-family: inherit; }}
   .btn:hover {{ border-color: var(--border-strong); background: var(--card-alt); }}
   .btn.active {{ border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }}
-  .table-wrap {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: auto; max-height: 760px; }}
+  .table-wrap {{ background: var(--card); border: 1px solid var(--border); border-radius: 11px; overflow: auto; max-height: 760px; box-shadow: 0 6px 24px rgba(0,0,0,0.25); }}
   .hide-reagents .col-reagents {{ display: none; }}
   table {{ width: 100%; border-collapse: collapse; }}
-  th, td {{ padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left; font-size: 12.5px; white-space: nowrap; }}
-  .item-name-txt {{ max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: middle; }}
-  th {{ position: sticky; top: 0; z-index: 2; color: var(--muted); font-weight: 600; background: #0D111C; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; white-space: nowrap; }}
+  th, td {{ padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: left; font-size: 12.5px; white-space: nowrap; }}
+  .item-name-txt {{ max-width: 310px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; font-weight: 500; line-height: 1.25; }}
+  .item-prof-sub {{ font-size: 10.5px; color: var(--muted); line-height: 1.2; margin-top: 1px; }}
+  th {{ position: sticky; top: 0; z-index: 2; color: var(--muted); font-weight: 600; background: #0B101B; font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; white-space: nowrap; border-bottom: 1px solid var(--border-strong); }}
   th.num, td.num {{ text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }}
   td.num .coin-price {{ justify-content: flex-end; }}
   th.sortable {{ cursor: pointer; user-select: none; }}
   th.sortable:hover {{ color: var(--text); }}
   th.sortable.active-sort {{ color: var(--accent); }}
-  tbody tr {{ transition: background .1s ease; }}
-  tbody tr:hover {{ background: #182034; }}
-  tbody tr.selected-row {{ background: rgba(0, 180, 216, 0.11); }}
+  tbody tr {{ transition: background .12s ease; }}
+  tbody tr:hover {{ background: rgba(56, 189, 248, 0.06); }}
+  tbody tr.selected-row {{ background: rgba(56, 189, 248, 0.12); box-shadow: inset 3px 0 0 var(--accent); }}
+  .roi-chip {{ display: inline-block; margin-left: 5px; padding: 1px 5px; border-radius: 5px; font-size: 10.5px; font-weight: 700; font-family: "JetBrains Mono", monospace; }}
+  .roi-pos {{ background: rgba(16, 185, 129, 0.14); color: #34D399; }}
+  .roi-neg {{ background: rgba(244, 63, 94, 0.13); color: #FB7185; }}
+  .insp-tabs {{ display: inline-flex; background: var(--rail); border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }}
+  .insp-tab-btn {{ background: transparent; color: var(--muted); border: 0; border-radius: 6px; padding: 4px 10px; font-size: 11.5px; font-weight: 600; cursor: pointer; font-family: inherit; transition: all .14s ease; }}
+  .insp-tab-btn:hover {{ color: var(--text); }}
+  .insp-tab-btn.active {{ background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.35); }}
   .fav-btn {{ background: transparent; border: 0; color: #475569; cursor: pointer; font-size: 14px; line-height: 1; padding: 2px 4px; transition: color .12s ease, transform .12s ease; }}
   .fav-btn:hover {{ color: #FACC15; transform: scale(1.12); }}
   .fav-btn.is-fav {{ color: #FACC15; }}
@@ -1237,12 +1919,165 @@ def render_dashboard_html(data: dict) -> str:
     width: 100%; max-width: 560px; background: var(--card); border: 1px solid var(--border-strong);
     border-radius: 12px; padding: 16px 18px; box-shadow: 0 20px 50px rgba(0,0,0,0.65);
   }}
+  .scenario-bar {{
+    display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 10px;
+    padding: 8px 10px; border-radius: 9px; background: var(--rail); border: 1px solid var(--border);
+  }}
+  .scenario-label {{ font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin-right: 4px; }}
+  .sc-btn {{
+    background: rgba(21,28,43,0.9); color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+    font-family: inherit; transition: all .14s ease; display: inline-flex; align-items: center; gap: 5px;
+  }}
+  .sc-btn:hover {{ border-color: var(--accent); color: #E0F2FE; }}
+  .sc-btn.active {{ background: var(--accent-soft); border-color: var(--accent); color: var(--accent); box-shadow: 0 0 0 1px rgba(0,180,216,0.25); }}
+  .hourly-box, .calc-box {{
+    margin-top: 10px; padding: 10px 12px; border-radius: 8px;
+    background: var(--rail); border: 1px solid var(--border); font-size: 11.5px; line-height: 1.45;
+  }}
+  .hourly-bars {{
+    display: grid; grid-template-columns: repeat(24, 1fr); gap: 2px; align-items: end;
+    height: 44px; margin: 8px 0 4px; padding-top: 4px;
+  }}
+  .h-bar {{
+    border-radius: 2px 2px 0 0; min-height: 4px; background: rgba(148,163,184,0.32);
+    transition: opacity .12s ease; cursor: default; position: relative;
+  }}
+  .h-bar.is-buy {{ background: #10B981; }}
+  .h-bar.is-sell {{ background: #F59E0B; }}
+  .h-bar.is-now {{ box-shadow: 0 0 0 1.5px #38BDF8; background: #00B4D8; }}
+  .hourly-axis {{
+    display: flex; justify-content: space-between; font-family: "Fira Code", monospace;
+    font-size: 9.5px; color: var(--muted);
+  }}
+  .calc-row {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 7px; }}
+  .calc-input {{
+    width: 68px; background: var(--bg); color: var(--text); border: 1px solid var(--border-strong);
+    border-radius: 6px; padding: 4px 7px; font-family: "Fira Code", monospace; font-size: 12px; font-weight: 600;
+  }}
+  .extra-cat-box {{
+    margin-top: 12px; padding: 10px 12px; border-radius: 9px;
+    background: rgba(15,23,42,0.75); border: 1px dashed var(--border-strong);
+  }}
+  .extra-cat-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 7px; margin-top: 8px; }}
+  .extra-cat-item {{
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 9px; border-radius: 7px; background: var(--card); border: 1px solid var(--border); font-size: 12px;
+  }}
+  /* Obsidian Glass Market Heatmap (Treemap) */
+  .hm-toolbar {{
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 10px 14px; border-radius: 12px; background: var(--card); border: 1px solid var(--border);
+  }}
+  .hm-legend {{ display: inline-flex; align-items: center; gap: 4px; font-family: "JetBrains Mono", monospace; font-size: 10.5px; color: var(--muted); }}
+  .hm-swatch {{ padding: 2px 7px; border-radius: 5px; font-weight: 600; font-size: 10px; border: 1px solid transparent; }}
+  .hm-stage-wrap {{
+    position: relative; width: 100%; height: 670px; border-radius: 12px; overflow: hidden;
+    background: var(--bg); border: 1px solid var(--border);
+  }}
+  .hm-sector {{
+    position: absolute; box-sizing: border-box;
+    background: rgba(12, 17, 28, 0.92); border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 9px; overflow: hidden;
+  }}
+  .hm-sector-head {{
+    height: 24px; line-height: 24px; padding: 0 8px; font-size: 10.5px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: .06em; color: #94A3B8;
+    background: rgba(15, 22, 36, 0.95); border-bottom: 1px solid rgba(148, 163, 184, 0.10);
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    white-space: nowrap; overflow: hidden; cursor: pointer;
+  }}
+  .hm-sector-head:hover {{ color: var(--accent); background: rgba(56, 189, 248, 0.08); }}
+  .hm-tile {{
+    position: absolute; box-sizing: border-box; border-radius: 6px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 4px 5px; overflow: hidden; cursor: pointer;
+    transition: transform .12s ease, border-color .12s ease, background .12s ease, box-shadow .12s ease;
+    user-select: none;
+  }}
+  .hm-tile:hover {{
+    z-index: 6;
+    border-color: rgba(56, 189, 248, 0.85) !important;
+    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.45), 0 8px 20px rgba(0,0,0,0.5);
+  }}
+  .hm-t-icon {{
+    width: 18px; height: 18px; border-radius: 4px; border: 1px solid rgba(148,163,184,0.28);
+    object-fit: cover; margin-bottom: 3px; flex-shrink: 0;
+  }}
+  .hm-t-name {{
+    font-weight: 600; color: #E2E8F0;
+    line-height: 1.18; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  }}
+  .hm-t-val {{
+    font-family: "JetBrains Mono", monospace; font-weight: 700;
+    margin-top: 2px; white-space: nowrap;
+  }}
+  .hm-t-sub {{
+    font-family: "JetBrains Mono", monospace; font-size: 10px; color: #94A3B8;
+    white-space: nowrap; margin-top: 1px;
+  }}
+  .hm-live-dot {{
+    position: absolute; top: 4px; right: 5px; width: 5px; height: 5px; border-radius: 50%;
+    background: #34D399; box-shadow: 0 0 6px #34D399;
+  }}
+  #heatmapTooltip, #metricTooltip {{
+    position: fixed; display: none; pointer-events: none; z-index: 75;
+    min-width: 245px; max-width: 340px; background: rgba(9, 13, 22, 0.98);
+    border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 13px;
+    font-size: 12px; line-height: 1.48; box-shadow: 0 16px 40px rgba(0,0,0,0.78);
+    color: var(--text);
+  }}
+  .has-mtip {{ cursor: help; border-bottom: 1px dashed rgba(148,163,184,0.42); }}
+  /* McKinsey 3-Pillar Intelligence Styles */
+  .breadth-bar {{ height: 6px; border-radius: 999px; background: rgba(148,163,184,0.16); overflow: hidden; display: flex; margin-top: 8px; }}
+  .breadth-up {{ background: #10B981; height: 100%; }}
+  .breadth-dn {{ background: #F43F5E; height: 100%; }}
+  .sector-strip {{
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px;
+  }}
+  .sec-pill {{
+    background: var(--card); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px;
+    cursor: pointer; transition: all .14s ease; display: flex; flex-direction: column; gap: 3px;
+  }}
+  .sec-pill:hover {{ border-color: var(--accent); transform: translateY(-1px); background: var(--card-alt); }}
+  .sec-pill-top {{ display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; }}
+  .sec-pill-sub {{ font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .tactic-grid {{ display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 9px; }}
+  .sell-gauge {{ display: inline-flex; align-items: center; gap: 6px; }}
+  .sell-track {{ width: 56px; height: 7px; border-radius: 999px; background: rgba(148,163,184,0.22); overflow: hidden; flex-shrink: 0; }}
+  .sell-fill {{ height: 100%; border-radius: 999px; }}
+  .live-mini-pill {{ display: inline-block; padding: 0px 4px; border-radius: 3px; font-size: 9px; font-weight: 700; background: rgba(16,185,129,0.16); color: #34D399; border: 1px solid rgba(52,211,153,0.35); margin-left: 4px; vertical-align: 1px; }}
+  .tactic-card {{
+    background: var(--card); border: 1px solid var(--border); border-radius: 11px; padding: 12px 14px;
+    cursor: pointer; transition: all .15s ease; display: flex; flex-direction: column; gap: 5px;
+  }}
+  .tactic-card:hover {{ border-color: var(--border-strong); background: var(--card-alt); }}
+  .tactic-card.active {{ border-color: var(--accent); background: rgba(56, 189, 248, 0.08); box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.28); }}
+  .tactic-title {{ font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: space-between; gap: 6px; }}
+  .tactic-desc {{ font-size: 11.5px; color: var(--muted); line-height: 1.4; }}
+  .g-hour-bars {{ display: grid; grid-template-columns: repeat(24, 1fr); gap: 4px; align-items: end; height: 64px; margin: 10px 0 4px; }}
+  .gh-bar {{ border-radius: 3px 3px 0 0; min-height: 6px; transition: opacity .12s ease; cursor: default; }}
+  .prof-rank-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 10px; }}
+  .prof-rank-card {{
+    background: var(--card); border: 1px solid var(--border); border-radius: 11px; padding: 12px 14px;
+    display: flex; flex-direction: column; gap: 6px; transition: border-color .14s ease, transform .14s ease;
+  }}
+  .prof-rank-card:hover {{ border-color: var(--accent); transform: translateY(-1px); }}
+  .sub-tab-bar {{ display: inline-flex; background: var(--rail); border: 1px solid var(--border); border-radius: 9px; padding: 3px; gap: 3px; }}
+  .sub-tab-btn {{
+    background: transparent; color: var(--muted); border: 0; border-radius: 7px; padding: 6px 13px;
+    font-size: 12.5px; font-weight: 600; cursor: pointer; font-family: inherit; transition: all .14s ease;
+  }}
+  .sub-tab-btn:hover {{ color: var(--text); }}
+  .sub-tab-btn.active {{ background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px rgba(56,189,248,0.35); }}
+  @media (max-width: 1180px) {{ .tactic-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
   @media (prefers-reduced-motion: reduce) {{
     *, *::before, *::after {{ animation: none !important; transition: none !important; }}
   }}
   @media (max-width: 1240px) {{
-    .workspace-split, .live-split {{ grid-template-columns: 1fr; }}
-    #inspectorSection, #liveInspectorWrap {{ position: static; }}
+    .inspector-grid, .live-split {{ grid-template-columns: 1fr; }}
+    #liveInspectorWrap {{ position: static; }}
   }}
   @media (max-width: 980px) {{
     .shell {{ grid-template-columns: 1fr; }}
@@ -1276,19 +2111,23 @@ def render_dashboard_html(data: dict) -> str:
     <div class="nav-group">
       <div class="nav-label">Консоль</div>
       <button class="nav-btn active" data-view="overview">
-        <span class="nav-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg> Обзор (Overview)</span>
+        <span class="nav-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg> Обзор рынка</span>
       </button>
-      <button class="nav-btn" data-view="signals">
-        <span class="nav-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> Сигналы и рейтинг</span>
-        <span class="nav-count" style="color:var(--pos);">{action_signals}</span>
+      <button class="nav-btn" data-view="heatmap">
+        <span class="nav-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2"><rect x="3" y="3" width="8" height="10" rx="1"/><rect x="13" y="3" width="8" height="6" rx="1"/><rect x="13" y="11" width="8" height="10" rx="1"/><rect x="3" y="15" width="8" height="6" rx="1"/></svg> Карта рынка</span>
+        <span class="nav-count" style="color:#38BDF8; border:1px solid rgba(56,189,248,0.35);">MAP</span>
+      </button>
+      <button class="nav-btn" data-view="sniper_hub">
+        <span class="nav-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#F59E0B" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg> Снайп-Центр</span>
+        <span class="nav-count" id="navSniperCount" style="color:#F59E0B; border:1px solid rgba(245,158,11,0.35);">{len((data.get('intel') or {}).get('sniper', {}).get('rows', []))}</span>
+      </button>
+      <button class="nav-btn" data-view="prof_hub">
+        <span class="nav-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#C084FC" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg> Профессии и P&amp;L</span>
+        <span class="nav-count" style="color:#C084FC; border:1px solid rgba(192,132,252,0.35);">P&amp;L</span>
       </button>
       <button class="nav-btn" data-view="live_scan">
         <span class="nav-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#34D399" stroke-width="2"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg> Игровой скан (LIVE)</span>
         <span class="nav-count" id="navLiveScanCount" style="color:#34D399; border:1px solid rgba(52,211,153,0.35);">0</span>
-      </button>
-      <button class="nav-btn" data-view="transmutes">
-        <span class="nav-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg> Трансмутации (КД)</span>
-        <span class="nav-count">{len(data['transmutes'])}</span>
       </button>
       <button class="nav-btn" data-view="ALL">
         <span class="nav-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg> Весь рынок</span>
@@ -1312,7 +2151,7 @@ def render_dashboard_html(data: dict) -> str:
   <div class="main">
     <header class="context-bar">
       <div class="crumb">
-        <span>EU Орда</span> <span>/</span> <span>House {html.escape(str(house_id))}</span> <span>/</span> <b id="viewTitle">Обзор (Overview)</b>
+        <span>EU Орда</span> <span>/</span> <span>House {html.escape(str(house_id))}</span> <span>/</span> <b id="viewTitle">Обзор</b>
       </div>
       <div class="ctx-right">
         <div class="search-wrap">
@@ -1328,18 +2167,19 @@ def render_dashboard_html(data: dict) -> str:
     </header>
 
     <main class="content">
-      <section class="kpi-grid" id="hourlyKpiGrid">
-        <div class="card"><div class="card-label">Рыночный охват</div><div class="card-val">{len(data['items'])}</div><div class="card-sub">Активных позиций на АХ</div></div>
-        <div class="card"><div class="card-label">Ликвидных сигналов</div><div class="card-val" style="color:var(--accent)">{action_signals}</div><div class="card-sub">КРАФТИТЬ / СКУПКА / ВЫГОДНО</div></div>
-        <div class="card"><div class="card-label">Прибыльных крафтов</div><div class="card-val pos">{profitable_crafts}</div><div class="card-sub">После вычета комиссии 5%</div></div>
-        <div class="card"><div class="card-label">Фильтр неликвида</div><div class="card-val" style="color:var(--warn)">{illiquid_count}</div><div class="card-sub">Отсеяны редкие/дорогие лоты</div></div>
-        <div class="card"><div class="card-label">Топ ликвидный профит</div><div class="card-val pos">{best_liquid_html}</div><div class="card-sub">{best_liquid_sub}</div></div>
+      <section class="kpi-grid" id="hourlyKpiGrid"></section>
+      <section id="sectorMomentumWrap">
+        <div class="section-head" style="margin-bottom:8px;">
+          <h2 class="section-title">Ротация капитала по секторам (7д)</h2>
+          <span class="meta">Клик по сектору — фильтр таблицы · <a href="#map" id="openMapLink" style="color:var(--accent); text-decoration:none; font-weight:600;">Открыть Карту рынка →</a></span>
+        </div>
+        <div class="sector-strip" id="sectorMomentumStrip"></div>
       </section>
 
-      <details id="signalsSection" open>
+      <details id="signalsSection">
         <summary class="section-head" style="cursor:pointer; list-style:none;">
           <h2 class="section-title">Торговые сигналы: Алхимия и Портняжное дело ▾</h2>
-          <span class="meta">Свернуть / развернуть обзор</span>
+          <span class="meta">Развернуть сводку по профессиям</span>
         </summary>
         <div class="dt-bento">
           <div class="card">
@@ -1372,15 +2212,88 @@ def render_dashboard_html(data: dict) -> str:
       </details>
 
       <div class="workspace-split" id="workspaceSplit">
+      <section id="inspectorSection">
+        <div class="section-head" style="margin-bottom:8px;">
+          <h2 class="section-title">График и торговый док</h2>
+          <button class="btn" id="toggleDockBtn" style="padding:4px 10px; font-size:11.5px; color:var(--muted);">▲ Свернуть панель</button>
+        </div>
+        <div class="inspector-grid">
+          <div class="card" id="inspPaneChart" style="position:relative; display:flex; flex-direction:column; justify-content:space-between;">
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:7px;">
+                <div id="chartTitle" style="font-weight:600; font-size:14px;">Выберите предмет</div>
+                <div class="chart-toolbar" style="margin:0; padding:0; border:0;">
+                  <div class="seg-group" id="chartRangeGroup" title="Период отображения">
+                    <button class="seg-btn" data-crange="24">24ч</button>
+                    <button class="seg-btn" data-crange="72">3д</button>
+                    <button class="seg-btn" data-crange="168">7д</button>
+                    <button class="seg-btn active" data-crange="0">Все</button>
+                  </div>
+                  <div class="seg-group" id="chartModeGroup" title="Детализация графика">
+                    <button class="seg-btn active" data-cmode="auto">Линии + Тренд</button>
+                    <button class="seg-btn" data-cmode="daily">По дням</button>
+                  </div>
+                  <button class="seg-btn active" id="chartClipBtn" style="background:var(--rail); border:1px solid var(--border); padding:4px 8px;" title="Скрывать одиночные ценовые прострелы, чтобы рабочий коридор цен читался крупно">✂ Без выбросов</button>
+                </div>
+              </div>
+              <div id="chartLegend" style="display:flex; gap:12px; flex-wrap:wrap; font-size:11.5px; color:var(--muted); margin-bottom:6px;"></div>
+              <svg id="dynSvg" viewBox="0 0 820 258" style="width:100%; height:auto; max-height:305px; display:block; overflow:visible;"></svg>
+              <div id="chartTooltip" style="position:absolute; display:none; pointer-events:none; background:rgba(13,17,28,0.96); border:1px solid var(--border-strong); border-radius:8px; padding:8px 11px; font-size:11.5px; box-shadow:0 10px 24px rgba(0,0,0,0.55); z-index:20; min-width:195px;"></div>
+            </div>
+
+            <div class="trend-box" id="chartTrendBox" style="display:none;">
+              <div class="trend-head">
+                <div id="trendVerdictBadge">—</div>
+                <div id="trendPricePos" class="meta">—</div>
+              </div>
+              <div class="trend-kpis">
+                <div class="trend-kv"><div class="trend-k" id="tkRecentLbl">Ср. 24ч vs База</div><div class="trend-v" id="tvRecentVsPrior">—</div></div>
+                <div class="trend-kv"><div class="trend-k">Скорость тренда</div><div class="trend-v" id="tvSlopeDay">—</div></div>
+                <div class="trend-kv"><div class="trend-k">Коридор P10–P90</div><div class="trend-v" id="tvCorridor">—</div></div>
+              </div>
+              <div class="day-strip" id="trendDayStrip"></div>
+            </div>
+          </div>
+
+          <div class="card" id="inspectorDetail" style="display:flex; flex-direction:column; justify-content:space-between;">
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                <div class="card-label">Снайпер · Крафт · Профиль 24ч</div>
+              </div>
+              <div id="inspName" style="font-size:15.5px; font-weight:700; margin-top:4px;">—</div>
+              <div id="inspReason" style="font-size:11.5px; color:var(--accent); margin-top:3px;">—</div>
+              <div id="inspReagents" class="meta" style="margin-top:4px; line-height:1.4;">Реагенты: —</div>
+              <div class="insp-metrics">
+                <div class="insp-kv"><div class="insp-k">Мин. АХ</div><div class="insp-v" id="inspMin">—</div></div>
+                <div class="insp-kv"><div class="insp-k">Крафт</div><div class="insp-v" id="inspCost">—</div></div>
+                <div class="insp-kv"><div class="insp-k">Профит (-5%)</div><div class="insp-v pos" id="inspProfit">—</div></div>
+                <div class="insp-kv"><div class="insp-k">Ликвидность</div><div class="insp-v" id="inspLiq">—</div></div>
+              </div>
+              <div id="inspLiveBox" style="display:none; margin-top:8px; padding:8px 10px; border-radius:8px; background:rgba(16,185,129,0.08); border:1px solid rgba(52,211,153,0.28); font-size:11.5px; line-height:1.5;"></div>
+              <div id="inspCalcBox" class="calc-box" style="display:none;"></div>
+            </div>
+            <div id="inspHourlyBox" class="hourly-box" style="display:none;"></div>
+          </div>
+        </div>
+      </section>
+
       <section id="explorerSection">
         <div class="section-head">
           <h2 class="section-title">Обозреватель рынка и крафта</h2>
           <span id="countInfo" class="meta"></span>
         </div>
-        <div class="prof-tabs-wrap">
+        <div class="prof-tabs-wrap hidden" aria-hidden="true">
           <button class="tabs-arrow hidden" id="tabsPrevBtn" title="Листать влево">‹</button>
           <div class="prof-tabs" id="profTabs">{prof_tabs_html}</div>
           <button class="tabs-arrow" id="tabsNextBtn" title="Листать вправо">›</button>
+        </div>
+        <div class="scenario-bar" id="scenarioBar">
+          <span class="scenario-label">Сценарии:</span>
+          <button class="sc-btn" data-scenario="sniper" title="Ликвидные позиции с высоким спросом/просадками для ForeverSniper">🎯 Топ Снайпер</button>
+          <button class="sc-btn" data-scenario="craft" title="Самые прибыльные ликвидные крафты после 5% АХ">⚒ Топ Крафт</button>
+          <button class="sc-btn" data-scenario="dip7d" title="Товары на 7-дневном дне (недооценены перед рейдами/патчем)">📉 Дно 7д (Закуп)</button>
+          <button class="sc-btn" data-scenario="pump7d" title="Перегретые товары (+25% и выше за 7д — осторожно с хранением!)">🔥 Перегрето 7д</button>
+          <button class="sc-btn hidden" id="clearScenarioBtn" style="margin-left:auto; color:var(--muted);">✕ Сбросить</button>
         </div>
         <div class="controls" style="margin-bottom:12px;">
           <button class="btn" id="onlyFavsBtn">★ Избранное (<span id="favCount">0</span>)</button>
@@ -1397,16 +2310,13 @@ def render_dashboard_html(data: dict) -> str:
             <tr>
               <th>★</th>
               <th class="sortable" data-sort="name_ru">Предмет</th>
-              <th class="sortable" data-sort="profession">Крафт</th>
               <th class="sortable num" data-sort="score">Скор</th>
               <th class="sortable" data-sort="signal">Сигнал</th>
-              <th class="sortable" data-sort="liquidity">Ликвид.</th>
               <th class="sortable num" data-sort="current_min">Мин. АХ</th>
-              <th class="sortable num" data-sort="p25">P25</th>
-              <th class="sortable num" data-sort="trend_pct" title="Средняя динамика цены за последние дни (медиана последних 24ч против базы предыдущих дней)">Тренд</th>
-              <th class="sortable num" data-sort="craft_cost">Крафт</th>
-              <th class="sortable num" data-sort="craft_profit">Профит (-5%)</th>
-              <th class="sortable num" data-sort="roi">ROI %</th>
+              <th class="sortable num" data-sort="p25" title="25-й перцентиль — опорная рыночная цена без демпинга">P25</th>
+              <th class="sortable num" data-sort="trend_pct" title="Средняя динамика цены за последние дни">Тренд 7д</th>
+              <th class="sortable num" data-sort="craft_profit" title="Чистая прибыль крафта (-5% АХ) и ROI %">Профит / ROI</th>
+              <th class="sortable" data-sort="liquidity">Ликвид.</th>
               <th class="sortable col-reagents" data-sort="reagents">Реагенты</th>
               <th class="sortable num" data-sort="avail">Ост.</th>
             </tr>
@@ -1417,61 +2327,199 @@ def render_dashboard_html(data: dict) -> str:
         <div style="margin-top:10px;">
           <button class="btn" id="loadMoreBtn" style="display:none;">Показать ещё +200</button>
         </div>
+        <div id="extraSearchResults" class="extra-cat-box hidden"></div>
+      </section>
+      </div>
+
+      <section id="sniperHubSection" class="hidden" style="display:flex; flex-direction:column; gap:14px;">
+        <div class="card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; background:linear-gradient(90deg, rgba(245,158,11,0.09), rgba(56,189,248,0.05) 55%, rgba(12,17,28,0.96)); border-color:rgba(245,158,11,0.28);">
+          <div>
+            <div style="font-size:15.5px; font-weight:700;">🎯 Снайп-Центр · Тактический плейбук ForeverSniper</div>
+            <div class="meta" style="margin-top:3px;">Авто-классификация по 4 стратегиям на базе 165 снимков + LIVE-стакана: где реальный EV, когда снайпить по местному времени и какой лимит ставить.</div>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn" id="sniperExportTop20Btn" style="background:rgba(16,185,129,0.14); border-color:rgba(52,211,153,0.5); color:#34D399; font-weight:700;" title="Авто-подборка 20 лучших слотов по EV з/ч без падающих ножей и бот-гонки">⚡ Топ-20 Watchlist (Макс. EV/ч)</button>
+            <button class="btn" id="sniperExportActiveBtn" style="border-color:rgba(245,158,11,0.45); color:#FBBF24;">📋 Экспорт текущей тактики</button>
+          </div>
+        </div>
+
+        <div class="card" id="sniperGlobalClockCard">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div>
+              <div class="card-label">⏰ Глобальное расписание АХ (24ч · ваше местное время)</div>
+              <div class="meta" id="sniperClockVerdict" style="margin-top:2px;">Расчёт оптимальных окон закупа и продажи по всем ликвидным товарам сервера...</div>
+            </div>
+            <div class="meta">Зелёный = лучшие часы снайпа/закупа · Янтарный = пик цен для продажи</div>
+          </div>
+          <div class="g-hour-bars" id="sniperGlobalBars"></div>
+          <div class="hourly-axis"><span>00:00</span><span>04:00</span><span>08:00</span><span>12:00</span><span>16:00</span><span>20:00</span><span>23:00</span></div>
+        </div>
+
+        <div class="tactic-grid" id="sniperTacticCards"></div>
+
+        <div class="table-wrap" style="max-height:680px;">
+          <table id="sniperHubTable">
+            <thead>
+              <tr>
+                <th>Предмет</th>
+                <th class="sortable num" data-ssort="ev_gold_hr" data-mtip="<b>EV (з/ч) — Ожидаемый доход снайпера</b><br>Формула: <code>Просадок/ч × (Маржа × Лот) × WinRate × K_TTS × K_Нож</code>.<br>Показывает, сколько чистого золота в час приносит 1 слот в ротации ForeverSniper (наведите на число в строке для расчёта по товару).">EV (з/ч)</th>
+                <th class="sortable num active-sort" data-ssort="units_per_min" data-mtip="<b>Оборот (шт/м · з/ч) — Скорость и размер рынка</b><br>• <b>шт/м</b>: реальный выкуп в минуту (<code>vDrain / 60</code> из аддона или оценка по Δ остатков API).<br>• <b>з/ч</b>: общий денежный оборот АХ по товару (<code>vDrain × p2</code>) — показывает размер ниши, не вашу прибыль.">Оборот (шт/м) ▼</th>
+                <th class="sortable" data-ssort="dips" data-mtip="<b>Просадки · Конкуренция</b><br>• Кол-во пойманных просадок, средняя глубина (<code>-%</code>) и время жизни лота в стакане (<code>⏱ сек</code>).<br>• <b>WR</b>: ваш % побед в гонке ForeverSniper.<br>• <b>🟢 Свободно</b> (WR ≥ 65% или жизнь ≥ 25с) vs <b>🔴 Боты</b> (WR &lt; 30% или выкуп &lt; 8с).">Просадки · Конкуренция</th>
+                <th class="sortable" data-ssort="sell_ease" data-mtip="<b>Сбыт (TTS — Time-to-Sell)</b><br>Формула: <code>Стенка +5% / Скорость выкупа (vDrain)</code>.<br>• <b>⚡ ≤15м</b> — мгновенный сбыт<br>• <b>● ≤60м</b> — быстро<br>• <b>◐ 1–4ч</b> — умеренно<br>• <b>○ &gt;4ч</b> — вязкий стакан, риск зависания.">Сбыт (TTS)</th>
+                <th class="sortable num" data-ssort="smart_cap" data-mtip="<b>Умный лимит выкупа (для ForeverSniper)</b><br>Авто-калибруется от опорного пола <code>p2 / P25</code> с учётом глубины просадок. Если тренд ≤ -5% (<b>⚠ Падающий нож</b>), лимит автоматически углубляется ещё на величину падения.">Умный лимит</th>
+                <th class="sortable num" data-ssort="deal_profit" data-mtip="<b>За 1 клик / Маржа</b><br>Чистая прибыль после 5% комиссии АХ за 1 типичный лот (<code>Маржа × q1</code>, потолок ×20 или ×2 для товаров ≥10з). Помогает отсекать «медный спам».">За 1 клик / Маржа</th>
+                <th data-mtip="<b>Стратегия выхода / Связка с крафтом</b><br>• <b>⚒ В крафт</b> — сырьё входит в прибыльный рецепт (двойная маржа).<br>• <b>⚡ Слить по p2-1c</b> — быстрый оборот.<br>• <b>⏳ До HH:00</b> — держать до пика цен по вашему местному времени.">Выход / Крафт</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="sniperHubBody"></tbody>
+          </table>
+        </div>
       </section>
 
-      <section id="inspectorSection">
-        <div class="section-head"><h2 class="section-title">Динамика цен и инспектор</h2><span class="meta">Кликните по строке слева</span></div>
-        <div class="inspector-grid">
-          <div class="card" style="position:relative;">
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:7px;">
-              <div id="chartTitle" style="font-weight:600; font-size:13.5px;">Выберите предмет</div>
-              <div class="chart-toolbar" style="margin:0; padding:0; border:0;">
-                <div class="seg-group" id="chartRangeGroup" title="Период отображения">
-                  <button class="seg-btn" data-crange="24">24ч</button>
-                  <button class="seg-btn" data-crange="72">3д</button>
-                  <button class="seg-btn" data-crange="168">7д</button>
-                  <button class="seg-btn active" data-crange="0">Все</button>
-                </div>
-                <div class="seg-group" id="chartModeGroup" title="Детализация графика">
-                  <button class="seg-btn active" data-cmode="auto">Линии + Тренд</button>
-                  <button class="seg-btn" data-cmode="daily">По дням</button>
-                </div>
-                <button class="seg-btn active" id="chartClipBtn" style="background:var(--rail); border:1px solid var(--border); padding:4px 8px;" title="Скрывать одиночные ценовые прострелы, чтобы рабочий коридор цен читался крупно">✂ Без выбросов</button>
-              </div>
-            </div>
-            <div id="chartLegend" style="display:flex; gap:10px; flex-wrap:wrap; font-size:11.5px; color:var(--muted); margin-bottom:8px;"></div>
-            <svg id="dynSvg" viewBox="0 0 520 265" style="width:100%; height:265px; display:block; overflow:visible;"></svg>
-            <div id="chartTooltip" style="position:absolute; display:none; pointer-events:none; background:rgba(13,17,28,0.96); border:1px solid var(--border-strong); border-radius:8px; padding:8px 11px; font-size:11.5px; box-shadow:0 10px 24px rgba(0,0,0,0.55); z-index:20; min-width:195px;"></div>
+      <section id="profHubSection" class="hidden" style="display:flex; flex-direction:column; gap:14px;">
+        <div class="card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; background:linear-gradient(90deg, rgba(192,132,252,0.09), rgba(16,185,129,0.05) 55%, rgba(12,17,28,0.96)); border-color:rgba(192,132,252,0.28);">
+          <div>
+            <div style="font-size:15.5px; font-weight:700;">⚒ Профессии, Крафт и Распыление · Ежедневный P&amp;L</div>
+            <div class="meta" style="margin-top:3px;">Реалистичный потенциал золота в день (с учётом скорости продаж, а не «мёртвых» лотов), арбитраж <b>Крафт → Распыл</b>, <b>АХ → Распыл</b> и КД-трансмутации.</div>
+          </div>
+          <div class="sub-tab-bar" id="profHubTabs">
+            <button class="sub-tab-btn active" data-ptab="ranking">🏆 Рейтинг и Крафт</button>
+            <button class="sub-tab-btn" data-ptab="disenchant">✨ Распыление (DE)</button>
+            <button class="sub-tab-btn" data-ptab="cooldowns">⏳ КД и Трансмутации</button>
+          </div>
+        </div>
 
-            <div class="trend-box" id="chartTrendBox" style="display:none;">
-              <div class="trend-head">
-                <div id="trendVerdictBadge">—</div>
-                <div id="trendPricePos" class="meta">—</div>
-              </div>
-              <div class="trend-kpis">
-                <div class="trend-kv"><div class="trend-k" id="tkRecentLbl">Ср. 24ч vs База</div><div class="trend-v" id="tvRecentVsPrior">—</div></div>
-                <div class="trend-kv"><div class="trend-k">Скорость тренда</div><div class="trend-v" id="tvSlopeDay">—</div></div>
-                <div class="trend-kv"><div class="trend-k">Коридор P10–P90</div><div class="trend-v" id="tvCorridor">—</div></div>
-              </div>
-              <div class="day-strip" id="trendDayStrip"></div>
+        <div id="profPaneRanking" style="display:flex; flex-direction:column; gap:14px;">
+          <div class="prof-rank-grid" id="profRankGrid"></div>
+          <div>
+            <div class="section-head" style="margin-bottom:8px;">
+              <h2 class="section-title">Топ-50 ликвидных крафтов по дневному потенциалу (Est. Gold / Day)</h2>
+              <span class="meta">Клик по строке — открыть график и калькулятор партии</span>
+            </div>
+            <div class="table-wrap" style="max-height:600px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Предмет</th>
+                    <th>Профессия</th>
+                    <th class="num">Себестоимость</th>
+                    <th class="num">Профит / шт (-5%)</th>
+                    <th class="num" title="Скорость продаж на рынке (шт/мин)">Оборот (шт/м)</th>
+                    <th title="Простота продажи: ожидаемое время сбыта (Time-to-Sell)">Сбыт (TTS)</th>
+                    <th class="num">Оценка/д</th>
+                    <th class="num">Потенциал / день</th>
+                  </tr>
+                </thead>
+                <tbody id="profTopCraftsBody"></tbody>
+              </table>
             </div>
           </div>
-          <div class="card" id="inspectorDetail">
-            <div class="card-label">Карточка предмета</div>
-            <div id="inspName" style="font-size:16px; font-weight:700; margin-top:6px;">—</div>
-            <div id="inspReason" style="font-size:12px; color:var(--accent); margin-top:4px;">—</div>
-            <div id="inspReagents" class="meta" style="margin-top:6px; line-height:1.45;">Реагенты: —</div>
-            <div class="insp-metrics">
-              <div class="insp-kv"><div class="insp-k">Мин. АХ</div><div class="insp-v" id="inspMin">—</div></div>
-              <div class="insp-kv"><div class="insp-k">Крафт</div><div class="insp-v" id="inspCost">—</div></div>
-              <div class="insp-kv"><div class="insp-k">Профит (-5%)</div><div class="insp-v pos" id="inspProfit">—</div></div>
-              <div class="insp-kv"><div class="insp-k">Ликвидность</div><div class="insp-v" id="inspLiq">—</div></div>
+        </div>
+
+        <div id="profPaneDisenchant" class="hidden" style="display:flex; flex-direction:column; gap:14px;">
+          <div class="card">
+            <div class="section-head" style="margin-bottom:8px;">
+              <div>
+                <h2 class="section-title">✨ Крафт → Распыление (Бесконечная ликвидность в пыль/осколки)</h2>
+                <div class="meta" style="margin-top:2px;">Точные таблицы распыла Classic WoW (Броня 75% пыль / Оружие 75% субст. / Синька 100% осколок) по живым P25 ценам реагентов после 5% АХ.</div>
+              </div>
+              <span class="meta mono" id="deCraftCount"></span>
             </div>
-            <div id="inspLiveBox" style="display:none; margin-top:10px; padding:9px 11px; border-radius:8px; background:rgba(16,185,129,0.08); border:1px solid rgba(52,211,153,0.28); font-size:11.5px; line-height:1.55;"></div>
+            <div class="table-wrap" style="max-height:380px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Рецепт</th>
+                    <th>Профессия</th>
+                    <th class="num">ilvl</th>
+                    <th>Основной выход</th>
+                    <th class="num">Крафт</th>
+                    <th class="num">Ожид. распыл (EV)</th>
+                    <th class="num">Чист. профит (-5%)</th>
+                  </tr>
+                </thead>
+                <tbody id="deCraftBody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <div class="section-head" style="margin-bottom:8px;">
+              <div>
+                <h2 class="section-title">⚡ АХ → Распыление (Выкуп вещей дешевле их пыли)</h2>
+                <div class="meta" style="margin-top:2px;">Зелёные и синие BoE на АХ прямо сейчас дешевле ожидаемого выхода от распыления.</div>
+              </div>
+              <span class="meta mono" id="deAhCount"></span>
+            </div>
+            <div class="table-wrap" style="max-height:360px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Предмет на АХ</th>
+                    <th class="num">ilvl</th>
+                    <th>Основной выход</th>
+                    <th class="num">Мин. АХ</th>
+                    <th class="num">Ожид. распыл (EV)</th>
+                    <th class="num">Чист. профит (-5%)</th>
+                    <th class="num">Ост.</th>
+                  </tr>
+                </thead>
+                <tbody id="deAhBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="profPaneCooldowns" class="hidden">
+          <div class="card">
+            <div class="section-head" style="margin-bottom:8px;">
+              <h2 class="section-title">⏳ Матрица КД и Трансмутаций</h2>
+              <span class="meta">Сравнение взаимоисключающих КД по чистой прибыли за цикл</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Трансмутация</th>
+                    <th>КД</th>
+                    <th>Реагенты (1×)</th>
+                    <th>Выход</th>
+                    <th class="num">Чистая прибыль (-5%)</th>
+                    <th class="num">Ост.</th>
+                    <th>Статус</th>
+                  </tr>
+                </thead>
+                <tbody>{''.join(transmute_rows_html)}</tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>
-      </div>
+
+      <section id="heatmapSection" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="hm-toolbar">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            <span style="font-size:13.5px; font-weight:700;">Тепловая карта рынка</span>
+            <div class="seg-group" id="hmColorGroup" title="Метрика цвета плиток">
+              <button class="seg-btn active" data-hmcolor="trend">Тренд 7д (%)</button>
+              <button class="seg-btn" data-hmcolor="roi">Крафт ROI (%)</button>
+              <button class="seg-btn" data-hmcolor="score">Скор сигнала</button>
+            </div>
+            <div class="seg-group" id="hmSizeGroup" title="Размер плитки">
+              <button class="seg-btn active" data-hmsize="cap">Оборот / Капа</button>
+              <button class="seg-btn" data-hmsize="score">Скор</button>
+            </div>
+            <button class="btn active" id="hmLiquidOnlyBtn" style="padding:4px 9px; font-size:11.5px;">Только ликвидные</button>
+            <button class="btn" id="hmLiveOnlyBtn" style="padding:4px 9px; font-size:11.5px; color:#34D399; border-color:rgba(52,211,153,0.38);">● Только LIVE</button>
+          </div>
+          <div class="hm-legend" id="hmLegend"></div>
+        </div>
+        <div class="hm-stage-wrap" id="heatmapStage"></div>
+        <div class="meta" style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+          <span>Клик по плитке — открыть график и снайпер-калькулятор товара · Клик по заголовку сектора — перейти в профессию</span>
+          <span id="hmStatsInfo" class="mono"></span>
+        </div>
+      </section>
 
       <section id="liveScanSection" class="hidden" style="display:flex; flex-direction:column; gap:14px;">
         <div class="live-hero-bar">
@@ -1624,6 +2672,8 @@ def render_dashboard_html(data: dict) -> str:
 </div>
 
 <div id="itemTooltip"></div>
+<div id="heatmapTooltip"></div>
+<div id="metricTooltip"></div>
 <div id="toast"></div>
 <div class="paste-modal-backdrop" id="pasteModalBackdrop">
   <div class="paste-modal">
@@ -1645,6 +2695,7 @@ def render_dashboard_html(data: dict) -> str:
 const ITEMS = {items_json};
 const EXTRA_CATALOG = {extra_catalog_json};
 const INITIAL_LIVE_TELEMETRY = {initial_live_json};
+const INTEL = {intel_json};
 const HISTORY = {history_json};
 let currentView = "overview";
 let currentQuery = "";
@@ -1654,6 +2705,8 @@ let onlyCraftable = false;
 let onlySignals = false;
 let onlyProfit = false;
 let showReagents = false;
+let activeScenario = "";
+let calcBatchQty = 20;
 let sortKey = "score";
 let sortDir = -1;
 let renderLimit = 200;
@@ -2002,6 +3055,8 @@ function drawDynamicsChart(item) {{
   }}
 
   window._activeInspectorItem = item;
+  renderHourlyProfile(item, allPts);
+  renderBatchAndSniperCalc(item);
 
   // Filter points by selected timeframe (24h / 72h / 168h / All)
   let pts = allPts;
@@ -2099,7 +3154,7 @@ function drawDynamicsChart(item) {{
     trendBox.style.display = "none";
   }}
 
-  const W = 438, H = 152, OX = 66, OY = 16;
+  const W = 738, H = 152, OX = 66, OY = 16;
   const fmtAxisCopper = (c, spanRef) => {{
     if (c >= 100000 && spanRef >= 50000) return `${{Math.round(c / 10000)}}g`;
     if (c >= 10000) {{
@@ -2295,7 +3350,7 @@ function drawDynamicsChart(item) {{
     return idx === 0 ? `${{day}} ${{hm}}` : hm;
   }};
 
-  const maxTicks = useDailyMode ? Math.min(7, plotSeries.length) : 5;
+  const maxTicks = useDailyMode ? Math.min(10, plotSeries.length) : 8;
   const candIndices = [];
   if (plotSeries.length <= maxTicks) {{
     for (let i = 0; i < plotSeries.length; i++) candIndices.push(i);
@@ -2366,7 +3421,7 @@ function drawDynamicsChart(item) {{
   hitRect?.addEventListener("mousemove", ev => {{
     const bbox = svg.getBoundingClientRect();
     if (!bbox.width) return;
-    const svgX = ((ev.clientX - bbox.left) / bbox.width) * 520;
+    const svgX = ((ev.clientX - bbox.left) / bbox.width) * 820;
     const ratio = Math.max(0, Math.min(1, (svgX - OX) / Math.max(1, W)));
     const idx = plotSeries.length === 1 ? 0 : Math.round(ratio * (plotSeries.length - 1));
     const p = plotSeries[idx];
@@ -2420,11 +3475,212 @@ function signalBadge(sig) {{
 function applyViewVisibility() {{
   const isTrans = currentView === "transmutes";
   const isLive = currentView === "live_scan";
-  document.getElementById("hourlyKpiGrid")?.classList.toggle("hidden", isLive);
+  const isMap = currentView === "heatmap";
+  const isSniper = currentView === "sniper_hub";
+  const isProfHub = currentView === "prof_hub";
+  const isSpecial = isTrans || isLive || isMap || isSniper || isProfHub;
+  document.getElementById("hourlyKpiGrid")?.classList.toggle("hidden", isSpecial);
+  document.getElementById("sectorMomentumWrap")?.classList.toggle("hidden", currentView !== "overview");
   document.getElementById("signalsSection").classList.toggle("hidden", currentView !== "overview" && currentView !== "signals");
-  document.getElementById("workspaceSplit").classList.toggle("hidden", isTrans || isLive);
+  document.getElementById("workspaceSplit").classList.toggle("hidden", isSpecial);
   document.getElementById("transmutesSection").classList.toggle("hidden", !isTrans);
   document.getElementById("liveScanSection")?.classList.toggle("hidden", !isLive);
+  document.getElementById("heatmapSection")?.classList.toggle("hidden", !isMap);
+  document.getElementById("sniperHubSection")?.classList.toggle("hidden", !isSniper);
+  document.getElementById("profHubSection")?.classList.toggle("hidden", !isProfHub);
+}}
+
+function showToastMsg(msg, ms = 1800) {{
+  const t = document.getElementById("toast");
+  if (!t) return;
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(window._gbToastTm);
+  window._gbToastTm = setTimeout(() => t.classList.remove("show"), ms);
+}}
+
+function renderHourlyProfile(item, allPts) {{
+  const box = document.getElementById("inspHourlyBox");
+  if (!box) return;
+  if (!Array.isArray(allPts) || allPts.length < 12) {{
+    box.style.display = "none";
+    return;
+  }}
+  const byHour = Array.from({{ length: 24 }}, () => []);
+  for (const p of allPts) {{
+    const ms = parseSnapMs(p[0]);
+    if (!ms || !(p[1] > 0)) continue;
+    const h = new Date(ms).getHours();
+    byHour[h].push(p[1]);
+  }}
+  const medByH = byHour.map(arr => {{
+    if (!arr.length) return null;
+    const s = arr.slice().sort((a, b) => a - b);
+    return s[Math.floor(s.length / 2)];
+  }});
+  const valid = medByH.map((v, h) => ({{ h, v, n: byHour[h].length }})).filter(x => x.v !== null);
+  if (valid.length < 6) {{
+    box.style.display = "none";
+    return;
+  }}
+  let minE = valid[0], maxE = valid[0];
+  for (const x of valid) {{
+    if (x.v < minE.v) minE = x;
+    if (x.v > maxE.v) maxE = x;
+  }}
+  const spreadPct = minE.v > 0 ? ((maxE.v - minE.v) / minE.v) * 100 : 0;
+  const nowH = new Date().getHours();
+  const nowVal = medByH[nowH];
+  const padH = h => String(h).padStart(2, "0") + ":00";
+
+  let nowHint = "";
+  if (spreadPct < 3) {{
+    nowHint = `<span style="color:var(--muted);">Цена ровная по суткам (разброс всего +${{spreadPct.toFixed(1)}}%) — выставлять можно в любой час.</span>`;
+  }} else if (nowVal !== null) {{
+    const pos = (nowVal - minE.v) / Math.max(1, maxE.v - minE.v);
+    if (pos >= 0.72) {{
+      nowHint = `<span style="color:#F59E0B;font-weight:600;">Сейчас (${{padH(nowH)}}) близко к пику — отличное окно для продажи! Ставь на 2ч.</span>`;
+    }} else if (pos <= 0.30) {{
+      nowHint = `<span style="color:#34D399;font-weight:600;">Сейчас (${{padH(nowH)}}) суточное дно — выгодно закупать, продавать около ${{padH(maxE.h)}}.</span>`;
+    }} else {{
+      nowHint = `<span style="color:#38BDF8;">Сейчас (${{padH(nowH)}}) середина диапазона · Пик продажи: <b>${{padH(maxE.h)}}</b>.</span>`;
+    }}
+  }}
+
+  const barsHtml = medByH.map((v, h) => {{
+    if (v === null) return `<div class="h-bar" style="height:4px;opacity:0.18;" title="${{padH(h)}}: нет данных"></div>`;
+    const pct = maxE.v > minE.v ? Math.round(18 + ((v - minE.v) / (maxE.v - minE.v)) * 82) : 55;
+    const cls = ["h-bar"];
+    if (h === minE.h) cls.push("is-buy");
+    else if (h === maxE.h) cls.push("is-sell");
+    if (h === nowH) cls.push("is-now");
+    return `<div class="${{cls.join(" ")}}" style="height:${{pct}}%;" title="${{padH(h)}} (местн.) · Медиана: ${{fmtCopper(v)}} · Замеров: ${{byHour[h].length}}"></div>`;
+  }}).join("");
+
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+      <span style="font-weight:700;color:var(--text);">⏰ Суточный профиль (24ч · местн. время)</span>
+      <span class="mono" style="color:${{spreadPct >= 8 ? '#34D399' : 'var(--muted)'}};">Разброс: +${{spreadPct.toFixed(1)}}%</span>
+    </div>
+    <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:5px;">
+      <span>🟢 Закуп: <b class="mono" style="color:#34D399;">${{padH(minE.h)}}</b> (${{fmtCoinsHtml(minE.v)}})</span>
+      <span>🔥 Продажа: <b class="mono" style="color:#F59E0B;">${{padH(maxE.h)}}</b> (${{fmtCoinsHtml(maxE.v)}})</span>
+    </div>
+    <div class="hourly-bars">${{barsHtml}}</div>
+    <div class="hourly-axis"><span>00</span><span>06</span><span>12</span><span>18</span><span>23</span></div>
+    <div style="margin-top:6px;">${{nowHint}}</div>
+  `;
+  box.style.display = "block";
+}}
+
+function renderBatchAndSniperCalc(item) {{
+  const box = document.getElementById("inspCalcBox");
+  if (!box || !item) return;
+  const floor = (item._live && item._live.p1 > 0) ? item._live.p1 : item.current_min;
+  if (!(floor > 0)) {{
+    box.style.display = "none";
+    return;
+  }}
+  const lim15 = Math.max(1, Math.floor(floor * 0.85));
+  const lim20 = Math.max(1, Math.floor(floor * 0.80));
+  const isCraft = Boolean(item.is_craftable && item.craft_cost > 0);
+  const unitIn = isCraft ? item.craft_cost : lim15;
+  const unitNetOut = Math.floor(floor * 0.95);
+  const unitProf = unitNetOut - unitIn;
+  const qty = Math.max(1, Math.min(9999, Number(calcBatchQty) || 20));
+  const totIn = unitIn * qty;
+  const totProf = unitProf * qty;
+  const modeLbl = isCraft ? "Крафт → АХ (-5%)" : "Снайп (-15%) → АХ (-5%)";
+
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+      <span style="font-weight:700;color:var(--text);">🎯 Снайпер-лимит и калькулятор партии</span>
+      <button class="btn" id="inspCopySnipeBtn" style="padding:3px 9px;font-size:11px;border-color:rgba(0,180,216,0.45);color:var(--accent);">📋 В Снайпер (-15%)</button>
+    </div>
+    <div class="calc-row" style="color:var(--muted);">
+      <span>Лимит -15%: <b class="mono" style="color:#38BDF8;">${{fmtCoinsHtml(lim15)}}</b></span>
+      <span>Агресс. -20%: <b class="mono" style="color:#34D399;">${{fmtCoinsHtml(lim20)}}</b></span>
+    </div>
+    <div class="calc-row" style="border-top:1px solid var(--border);padding-top:7px;">
+      <div style="display:flex;align-items:center;gap:5px;">
+        <span style="color:var(--muted);">Партия:</span>
+        <input type="number" id="inspBatchInput" class="calc-input" min="1" max="9999" value="${{qty}}" />
+        <button class="seg-btn" data-bqty="20">×20</button>
+        <button class="seg-btn" data-bqty="100">×100</button>
+        <button class="seg-btn" data-bqty="200">×200</button>
+      </div>
+      <span style="font-size:10.5px;color:var(--muted);">${{modeLbl}}</span>
+    </div>
+    <div class="calc-row" style="background:rgba(11,15,23,0.65);border:1px solid rgba(51,65,85,0.5);border-radius:6px;padding:6px 8px;">
+      <span>Вложения: <b class="mono">${{fmtCoinsHtml(totIn)}}</b></span>
+      <span>Чистыми: <b class="mono ${{totProf >= 0 ? 'pos' : 'neg'}}">${{totProf >= 0 ? '+' : ''}}${{fmtCoinsHtml(totProf)}}</b></span>
+    </div>
+  `;
+  box.style.display = "block";
+
+  document.getElementById("inspCopySnipeBtn")?.addEventListener("click", () => {{
+    const str = `# GoblinBroker:Forever\n${{item.item_id}}=${{lim15}}`;
+    navigator.clipboard?.writeText(str);
+    showToastMsg(`Скопировано для ForeverSniper: ${{item.name_ru}} <= ${{fmtCopper(lim15)}}`, 2200);
+  }});
+  const inp = document.getElementById("inspBatchInput");
+  inp?.addEventListener("input", () => {{
+    calcBatchQty = Math.max(1, Math.min(9999, Number(inp.value) || 1));
+    renderBatchAndSniperCalc(item);
+    const reInp = document.getElementById("inspBatchInput");
+    if (reInp) {{ reInp.focus(); reInp.setSelectionRange(reInp.value.length, reInp.value.length); }}
+  }});
+  box.querySelectorAll("[data-bqty]").forEach(b => {{
+    b.addEventListener("click", () => {{
+      calcBatchQty = Number(b.dataset.bqty) || 20;
+      renderBatchAndSniperCalc(item);
+    }});
+  }});
+}}
+
+function renderExtraCatalogMatches(query, shownIds) {{
+  const box = document.getElementById("extraSearchResults");
+  if (!box) return;
+  if (!query || query.length < 2) {{
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }}
+  const hits = [];
+  for (const [idStr, arr] of Object.entries(EXTRA_CATALOG)) {{
+    if (shownIds.has(Number(idStr))) continue;
+    const nm = (arr[0] || "");
+    if (nm.toLowerCase().includes(query) || idStr.includes(query)) {{
+      hits.push({{ id: idStr, name: nm, qual: arr[2] || "COMMON" }});
+      if (hits.length >= 12) break;
+    }}
+  }}
+  if (!hits.length) {{
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }}
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span style="font-size:12px;font-weight:700;color:var(--text);">📚 Найдено в каталоге WoW: Forever (нет текущих лотов на АХ)</span>
+      <span class="meta">Добавь ID в Снайпер, чтобы начать трекать</span>
+    </div>
+    <div class="extra-cat-grid">
+      ${{hits.map(h => `
+        <div class="extra-cat-item">
+          <span class="q-${{h.qual}}" style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${{h.name}}">${{h.name}} <span class="mono" style="color:var(--muted);font-weight:400;">#${{h.id}}</span></span>
+          <button class="btn extra-copy-id" data-cid="${{h.id}}" data-cname="${{h.name.replace(/"/g, '&quot;')}}" style="padding:2px 7px;font-size:11px;flex-shrink:0;">📋 ID</button>
+        </div>
+      `).join("")}}
+    </div>
+  `;
+  box.classList.remove("hidden");
+  box.querySelectorAll(".extra-copy-id").forEach(btn => {{
+    btn.addEventListener("click", () => {{
+      navigator.clipboard?.writeText(btn.dataset.cid);
+      showToastMsg(`Скопирован ID #${{btn.dataset.cid}} (${{btn.dataset.cname}})`);
+    }});
+  }});
 }}
 
 function renderTable() {{
@@ -2440,8 +3696,17 @@ function renderTable() {{
     (!onlyCraftable || it.is_craftable) &&
     (!onlySignals || ["КРАФТИТЬ", "СКУПКА", "ВЫГОДНО"].includes(it.signal)) &&
     (!onlyProfit || (it.craft_profit !== null && it.craft_profit > 0)) &&
+    (activeScenario !== "sniper" || (it.liquidity !== "Низкая" && ((it._live && (it._live.vDrain >= 15 || it._live.dips >= 1)) || it.score >= 55))) &&
+    (activeScenario !== "craft" || (it.is_craftable && it.craft_profit !== null && it.craft_profit > 0 && it.liquidity !== "Низкая")) &&
+    (activeScenario !== "dip7d" || (it.trend_pct !== null && it.trend_pct <= -5 && it.liquidity !== "Низкая")) &&
+    (activeScenario !== "pump7d" || (it.trend_pct !== null && it.trend_pct >= 25 && it.avail >= 10)) &&
     (!currentQuery || it.name_ru.toLowerCase().includes(currentQuery) || String(it.item_id).includes(currentQuery))
   ).sort((a, b) => {{
+    if (activeScenario === "sniper") {{
+      const sa = (a._live && a._live.sniperScore ? a._live.sniperScore : 0) + (a._live && a._live.vDrain ? Math.min(40, Math.log10(a._live.vDrain + 1) * 15) : 0) + (a.score || 0) * 0.3;
+      const sb = (b._live && b._live.sniperScore ? b._live.sniperScore : 0) + (b._live && b._live.vDrain ? Math.min(40, Math.log10(b._live.vDrain + 1) * 15) : 0) + (b.score || 0) * 0.3;
+      if (sb !== sa) return sb - sa;
+    }}
     const primary = compareValues(a, b);
     if (primary !== 0) return primary;
     return ((b.craft_profit ?? -1e12) - (a.craft_profit ?? -1e12));
@@ -2457,22 +3722,23 @@ function renderTable() {{
       : `<span class="item-icon" style="display:inline-grid;place-items:center;font-size:10px;color:var(--muted);">•</span>`;
     const qCls = it.quality ? `q-${{it.quality}}` : "";
     const isFav = FAVORITES.has(it.item_id);
+    const roiBadge = (it.roi !== null && it.roi !== undefined)
+      ? `<span class="roi-chip ${{it.roi >= 0 ? 'roi-pos' : 'roi-neg'}}">${{it.roi_fmt}}</span>`
+      : '';
+    const profSub = it.is_craftable ? `<div class="item-prof-sub">${{it.profession}}</div>` : '';
     return `
     <tr data-id="${{it.item_id}}" style="cursor:pointer;">
       <td><button class="fav-btn ${{isFav ? 'is-fav' : ''}}" data-fav="${{it.item_id}}" title="В избранное">★</button></td>
-      <td><span class="item-cell" data-tip-id="${{it.item_id}}">${{iconTag}}<span class="item-name-txt ${{qCls}}">${{it.name_ru}}</span><button class="copy-btn" data-copy="${{it.name_ru.replace(/"/g, '&quot;')}}" title="Копировать название"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></span></td>
-      <td>${{it.is_craftable ? '<span class="pos">' + it.profession + '</span>' : '—'}}</td>
+      <td><span class="item-cell" data-tip-id="${{it.item_id}}">${{iconTag}}<span style="display:inline-flex;flex-direction:column;min-width:0;"><span class="item-name-txt ${{qCls}}">${{it.name_ru}}</span>${{profSub}}</span><button class="copy-btn" data-copy="${{it.name_ru.replace(/"/g, '&quot;')}}" title="Копировать название"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></span></td>
       <td class="mono num"><b style="color:${{it.score >= 65 ? 'var(--pos)' : it.score >= 45 ? 'var(--accent)' : 'var(--muted)'}}">${{it.score}}</b></td>
       <td>${{signalBadge(it.signal)}}</td>
-      <td style="color:var(--muted);">${{it.liquidity}}</td>
       <td class="mono num"><b>${{fmtCoinsHtml(it.current_min)}}</b>${{(() => {{ if (!it._live || !(it._live.p1 > 0)) return ''; const dp = it._api_min > 0 ? ((it._live.p1 - it._api_min) / it._api_min) * 100 : 0; const dTxt = Math.abs(dp) >= 1 ? ` <span style="font-size:10px;color:${{dp < 0 ? '#34D399' : '#F59E0B'}};">${{dp > 0 ? '+' : ''}}${{Math.round(dp)}}%</span>` : ''; return `<span style="display:inline-block;margin-left:5px;padding:1px 5px;border-radius:4px;font-size:10px;font-weight:700;background:rgba(16,185,129,.16);color:#34D399;border:1px solid rgba(52,211,153,.35);vertical-align:middle;" title="Живая цена из аддона${{it._live.vDrain ? ' · Выкуп/ч: ' + it._live.vDrain : ''}}${{it._live.dips ? ' · Просадки: ' + it._live.dips : ''}}${{it._live.winRate != null ? ' · WR: ' + it._live.winRate + '%' : ''}}">LIVE</span>${{dTxt}}`; }})()}}</td>
       <td class="mono num" style="color:var(--muted);">${{fmtCoinsHtml(it.p25)}}</td>
       <td class="mono num">${{fmtTrendCell(it.trend_pct, it.trend_dir)}}</td>
-      <td class="mono num" style="color:var(--muted);">${{fmtCoinsHtml(it.craft_cost)}}</td>
-      <td class="num ${{it.craft_profit > 0 ? 'pos' : it.craft_profit < 0 ? 'neg' : 'mono'}}">${{fmtCoinsHtml(it.craft_profit)}}</td>
-      <td class="num ${{it.roi > 0 ? 'pos' : it.roi < 0 ? 'neg' : 'mono'}}">${{it.roi_fmt}}</td>
+      <td class="num ${{it.craft_profit > 0 ? 'pos' : it.craft_profit < 0 ? 'neg' : 'mono'}}">${{fmtCoinsHtml(it.craft_profit)}}${{roiBadge}}</td>
+      <td style="font-size:11.5px; color:${{it.liquidity === 'Высокая' ? '#34D399' : it.liquidity === 'Средняя' ? '#94A3B8' : '#FB7185'}};">${{it.liquidity}}</td>
       <td class="col-reagents" style="color:var(--muted); font-size:12px;">${{it.reagents}}</td>
-      <td class="mono num">${{it.avail}}</td>
+      <td class="mono num" style="color:var(--muted);">${{it.avail}}</td>
     </tr>
   `;}}).join("");
   tbody.querySelectorAll(".fav-btn").forEach(btn => {{
@@ -2554,6 +3820,7 @@ function renderTable() {{
     if (firstRow) firstRow.classList.add("selected-row");
     drawDynamicsChart(visible[0]);
   }}
+  renderExtraCatalogMatches(currentQuery, new Set(filtered.map(x => Number(x.item_id))));
 }}
 
 const ITEMS_BY_ID = new Map(ITEMS.map(it => [Number(it.item_id), it]));
@@ -3245,6 +4512,18 @@ function setActiveView(view, titleText) {{
     applyViewVisibility();
     saveFavorites();
     renderLiveScanView();
+  }} else if (currentView === "heatmap") {{
+    applyViewVisibility();
+    saveFavorites();
+    renderHeatmap();
+  }} else if (currentView === "sniper_hub") {{
+    applyViewVisibility();
+    saveFavorites();
+    renderSniperHub();
+  }} else if (currentView === "prof_hub") {{
+    applyViewVisibility();
+    saveFavorites();
+    renderProfHub();
   }} else {{
     renderTable();
   }}
@@ -3322,6 +4601,365 @@ document.getElementById("liveExportSniperBtn")?.addEventListener("click", () => 
   setTimeout(() => t.classList.remove("show"), 2200);
 }});
 
+document.getElementById("toggleDockBtn")?.addEventListener("click", () => {{
+  const sec = document.getElementById("inspectorSection");
+  const btn = document.getElementById("toggleDockBtn");
+  if (!sec || !btn) return;
+  const collapsed = sec.classList.toggle("dock-collapsed");
+  btn.textContent = collapsed ? "▼ Развернуть график" : "▲ Свернуть панель";
+}});
+
+// --- Finviz-style Squarified Market Heatmap ---
+let hmColorMode = "trend"; // "trend" | "roi" | "score"
+let hmSizeMode = "cap";    // "cap" | "score"
+let hmLiquidOnly = true;
+let hmLiveOnly = false;
+
+function hmStyleForValue(val, mode) {{
+  if (mode === "score") {{
+    const s = Math.max(0, Math.min(100, Number(val) || 0));
+    if (s >= 80) return {{ bg: "rgba(16, 185, 129, 0.22)", brd: "rgba(52, 211, 153, 0.48)", txt: "#34D399" }};
+    if (s >= 65) return {{ bg: "rgba(56, 189, 248, 0.18)", brd: "rgba(56, 189, 248, 0.42)", txt: "#38BDF8" }};
+    if (s >= 50) return {{ bg: "rgba(59, 130, 246, 0.14)", brd: "rgba(96, 165, 250, 0.30)", txt: "#93C5FD" }};
+    return {{ bg: "rgba(15, 23, 42, 0.72)", brd: "rgba(148, 163, 184, 0.14)", txt: "#94A3B8" }};
+  }}
+  if (val === null || val === undefined || isNaN(val)) {{
+    return {{ bg: "rgba(15, 23, 42, 0.72)", brd: "rgba(148, 163, 184, 0.12)", txt: "#94A3B8" }};
+  }}
+  const v = Number(val);
+  const scale = mode === "roi" ? 45 : 22;
+  const t = Math.max(-1, Math.min(1, v / scale));
+  if (Math.abs(t) < 0.06) {{
+    return {{ bg: "rgba(17, 24, 39, 0.80)", brd: "rgba(148, 163, 184, 0.14)", txt: "#94A3B8" }};
+  }}
+  if (t > 0) {{
+    const aBg = (0.09 + t * 0.21).toFixed(2);
+    const aBrd = (0.22 + t * 0.38).toFixed(2);
+    return {{ bg: `rgba(16, 185, 129, ${{aBg}})`, brd: `rgba(52, 211, 153, ${{aBrd}})`, txt: "#34D399" }};
+  }} else {{
+    const k = -t;
+    const aBg = (0.09 + k * 0.21).toFixed(2);
+    const aBrd = (0.22 + k * 0.38).toFixed(2);
+    return {{ bg: `rgba(244, 63, 94, ${{aBg}})`, brd: `rgba(251, 113, 133, ${{aBrd}})`, txt: "#FB7185" }};
+  }}
+}}
+
+function squarifyLayout(nodes, x, y, w, h) {{
+  const out = [];
+  if (!nodes.length || w <= 1 || h <= 1) return out;
+  const total = nodes.reduce((s, n) => s + n.weight, 0);
+  if (total <= 0) return out;
+  const areaTotal = w * h;
+  const scaled = nodes.map(n => ({{ ...n, area: (n.weight / total) * areaTotal }}));
+
+  let rx = x, ry = y, rw = w, rh = h;
+  let idx = 0;
+
+  const worstAspect = (row, side) => {{
+    if (!row.length || side <= 0) return Infinity;
+    const sum = row.reduce((s, r) => s + r.area, 0);
+    if (sum <= 0) return Infinity;
+    const s2 = side * side;
+    let mx = 0, mn = Infinity;
+    for (const r of row) {{
+      if (r.area > mx) mx = r.area;
+      if (r.area < mn) mn = r.area;
+    }}
+    return Math.max((s2 * mx) / (sum * sum), (sum * sum) / Math.max(1e-6, s2 * mn));
+  }};
+
+  while (idx < scaled.length) {{
+    const side = Math.min(rw, rh);
+    const row = [scaled[idx++]];
+    while (idx < scaled.length) {{
+      const next = scaled[idx];
+      if (worstAspect([...row, next], side) <= worstAspect(row, side)) {{
+        row.push(next);
+        idx++;
+      }} else {{
+        break;
+      }}
+    }}
+    const rowSum = row.reduce((s, r) => s + r.area, 0);
+    if (rw >= rh) {{
+      const colW = rowSum / Math.max(1, rh);
+      let cy = ry;
+      for (const r of row) {{
+        const ch = r.area / Math.max(1e-6, colW);
+        out.push({{ ...r, x: rx, y: cy, w: colW, h: ch }});
+        cy += ch;
+      }}
+      rx += colW;
+      rw = Math.max(0, rw - colW);
+    }} else {{
+      const rowH = rowSum / Math.max(1, rw);
+      let cx = rx;
+      for (const r of row) {{
+        const cw = r.area / Math.max(1e-6, rowH);
+        out.push({{ ...r, x: cx, y: ry, w: cw, h: rowH }});
+        cx += cw;
+      }}
+      ry += rowH;
+      rh = Math.max(0, rh - rowH);
+    }}
+  }}
+  return out;
+}}
+
+function renderHeatmapLegend() {{
+  const el = document.getElementById("hmLegend");
+  if (!el) return;
+  const mk = (lbl, val, mode) => {{
+    const st = hmStyleForValue(val, mode);
+    return `<span class="hm-swatch" style="background:${{st.bg}};border-color:${{st.brd}};color:${{st.txt}};">${{lbl}}</span>`;
+  }};
+  if (hmColorMode === "score") {{
+    el.innerHTML = mk("<50", 30, "score") + mk("50–64", 55, "score") + mk("65–79", 70, "score") + mk("80+", 85, "score");
+  }} else if (hmColorMode === "roi") {{
+    el.innerHTML = mk("-40%", -40, "roi") + mk("-15%", -15, "roi") + mk("0%", 0, "roi") + mk("+20%", 20, "roi") + mk("+50%", 50, "roi");
+  }} else {{
+    el.innerHTML = mk("-25%", -25, "trend") + mk("-10%", -10, "trend") + mk("0%", 0, "trend") + mk("+10%", 10, "trend") + mk("+25%", 25, "trend");
+  }}
+}}
+
+function renderHeatmap() {{
+  const stage = document.getElementById("heatmapStage");
+  if (!stage) return;
+  renderHeatmapLegend();
+
+  const rect = stage.getBoundingClientRect();
+  const W = Math.max(720, Math.round(rect.width || 1480));
+  const H = Math.max(540, Math.round(rect.height || 660));
+
+  // Filter candidate items
+  let pool = ITEMS.filter(it => {{
+    if (!it.current_min || it.current_min <= 0) return false;
+    if (hmLiquidOnly && it.liquidity === "Низкая") return false;
+    if (hmLiveOnly && !(it._live && it._live.p1 > 0)) return false;
+    if (hmColorMode === "roi" && !it.is_craftable) return false;
+    return true;
+  }});
+
+  if (!pool.length) {{
+    stage.innerHTML = `<div style="display:grid;place-items:center;height:100%;color:var(--muted);font-size:13px;">Нет товаров под выбранные фильтры карты. Снимите фильтр «Только LIVE» или «Только ликвидные».</div>`;
+    const st = document.getElementById("hmStatsInfo");
+    if (st) st.textContent = "0 товаров";
+    return;
+  }}
+
+  // Group by Sector (Profession or Market Group)
+  const sectorMap = new Map();
+  for (const it of pool) {{
+    const sec = (it.profession && it.profession !== "—")
+      ? it.profession
+      : (it.group && it.group !== "—" ? it.group : "Рынок и сырьё");
+    let wVal = 10;
+    if (hmSizeMode === "score") {{
+      wVal = Math.max(8, (it.score || 15) * (it.liquidity === "Высокая" ? 1.5 : 1.0));
+    }} else {{
+      const capGold = ((it.current_min || 0) * Math.max(1, it.avail || 1)) / 10000;
+      const liveBoost = (it._live && it._live.vDrain > 0) ? Math.sqrt(it._live.vDrain * Math.max(0.5, it.current_min / 10000)) * 8 : 0;
+      wVal = Math.max(6, Math.sqrt(Math.max(1, capGold)) + liveBoost);
+    }}
+    if (!sectorMap.has(sec)) sectorMap.set(sec, []);
+    sectorMap.get(sec).push({{ it, weight: wVal }});
+  }}
+
+  // Keep top 12 sectors and top 18 items per sector for crisp Finviz readability
+  const sectors = [];
+  for (const [secName, list] of sectorMap.entries()) {{
+    list.sort((a, b) => b.weight - a.weight);
+    const topItems = list.slice(0, 18);
+    // Soft-cap single giant item at 28% of sector so small tiles stay readable
+    const rawSum = topItems.reduce((s, x) => s + x.weight, 0);
+    const capW = Math.max(12, rawSum * 0.28);
+    const capped = topItems.map(x => ({{ ...x, weight: Math.min(x.weight, capW) }}));
+    const secWeight = capped.reduce((s, x) => s + x.weight, 0);
+    sectors.push({{ name: secName, items: capped, weight: secWeight, totalCount: list.length }});
+  }}
+  sectors.sort((a, b) => b.weight - a.weight);
+  const topSectors = sectors.slice(0, 12);
+
+  const sectorRects = squarifyLayout(topSectors, 4, 4, W - 8, H - 8);
+  let totalTiles = 0;
+  let htmlParts = [];
+
+  for (const sr of sectorRects) {{
+    if (sr.w < 46 || sr.h < 42) continue;
+    const sGap = 3;
+    const sx = sr.x + sGap, sy = sr.y + sGap, sw = Math.max(20, sr.w - sGap * 2), sh = Math.max(20, sr.h - sGap * 2);
+    const headH = 24;
+    const pad = 4;
+    const innerW = Math.max(1, sw - pad * 2 - 2);
+    const innerH = Math.max(1, sh - headH - pad * 2 - 2);
+    const tileRects = squarifyLayout(sr.items, pad, headH + pad, innerW, innerH);
+    totalTiles += tileRects.length;
+
+    const tilesHtml = tileRects.map(tr => {{
+      const it = tr.it;
+      const tGap = 2;
+      const tx = tr.x + tGap, ty = tr.y + tGap;
+      const tw = Math.max(4, tr.w - tGap * 2), th = Math.max(4, tr.h - tGap * 2);
+      const metricVal = hmColorMode === "roi" ? it.roi : hmColorMode === "score" ? it.score : it.trend_pct;
+      const st = hmStyleForValue(metricVal, hmColorMode);
+      const valTxt = hmColorMode === "score"
+        ? `★${{it.score}}`
+        : (metricVal !== null && metricVal !== undefined ? `${{metricVal > 0 ? '+' : ''}}${{Number(metricVal).toFixed(1)}}%` : "0.0%");
+      const liveDot = (it._live && it._live.p1 > 0 && tw >= 32 && th >= 26) ? `<span class="hm-live-dot" title="Есть LIVE-данные"></span>` : "";
+
+      let inner = "";
+      if (tw >= 115 && th >= 74) {{
+        const fs = Math.min(13, Math.max(10.5, Math.floor(Math.min(tw / 11.5, th / 5.4))));
+        const iconHtml = it.icon ? `<img class="hm-t-icon" src="${{it.icon}}" loading="lazy" alt="" />` : "";
+        inner = `${{iconHtml}}<div class="hm-t-name" style="font-size:${{fs}}px;">${{it.name_ru}}</div>` +
+                `<div class="hm-t-val" style="font-size:${{Math.max(11, fs)}}px;color:${{st.txt}};">${{valTxt}}</div>` +
+                `<div class="hm-t-sub">${{it.current_min_fmt}}</div>`;
+      }} else if (tw >= 68 && th >= 42) {{
+        inner = `<div class="hm-t-name" style="font-size:10.5px;">${{it.name_ru}}</div>` +
+                `<div class="hm-t-val" style="font-size:10.5px;color:${{st.txt}};">${{valTxt}}</div>`;
+      }} else if (tw >= 36 && th >= 22) {{
+        inner = `<div class="hm-t-val" style="font-size:9.5px;margin:0;color:${{st.txt}};">${{valTxt}}</div>`;
+      }}
+
+      return `<div class="hm-tile" data-hmid="${{it.item_id}}" style="left:${{tx.toFixed(1)}}px;top:${{ty.toFixed(1)}}px;width:${{tw.toFixed(1)}}px;height:${{th.toFixed(1)}}px;background:${{st.bg}};border:1px solid ${{st.brd}};">${{liveDot}}${{inner}}</div>`;
+    }}).join("");
+
+    htmlParts.push(`
+      <div class="hm-sector" style="left:${{sx.toFixed(1)}}px;top:${{sy.toFixed(1)}}px;width:${{sw.toFixed(1)}}px;height:${{sh.toFixed(1)}}px;">
+        <div class="hm-sector-head" data-hmsec="${{sr.name.replace(/"/g, '&quot;')}}" title="Открыть сектор «${{sr.name}}» в таблице">
+          <span style="overflow:hidden;text-overflow:ellipsis;">${{sr.name}}</span>
+          <span class="mono" style="font-size:9.5px;color:var(--muted);flex-shrink:0;">${{sr.totalCount}}</span>
+        </div>
+        ${{tilesHtml}}
+      </div>
+    `);
+  }}
+
+  stage.innerHTML = htmlParts.join("");
+  const st = document.getElementById("hmStatsInfo");
+  if (st) st.textContent = `Секторов: ${{topSectors.length}} · Плиток: ${{totalTiles}} (из ${{pool.length}} доступных)`;
+
+  const tip = document.getElementById("heatmapTooltip");
+  stage.querySelectorAll(".hm-tile[data-hmid]").forEach(tile => {{
+    tile.addEventListener("mouseenter", ev => {{
+      const it = ITEMS.find(x => String(x.item_id) === tile.dataset.hmid);
+      if (!it || !tip) return;
+      const img = it.icon ? `<img src="${{it.icon}}" style="width:24px;height:24px;border-radius:4px;border:1px solid #475569;flex-shrink:0;" />` : "";
+      const trStr = (it.trend_pct !== null && it.trend_pct !== undefined)
+        ? `<b style="color:${{it.trend_pct >= 0 ? '#34D399' : '#FB7185'}};">${{it.trend_pct > 0 ? '+' : ''}}${{Number(it.trend_pct).toFixed(1)}}%</b>`
+        : "—";
+      const profStr = it.is_craftable
+        ? `<div>Крафт (-5%): <b class="${{(it.craft_profit || 0) >= 0 ? 'pos' : 'neg'}}">${{fmtCoinsHtml(it.craft_profit)}}</b> (${{it.roi_fmt}})</div>`
+        : "";
+      const liveStr = (it._live && it._live.p1 > 0)
+        ? `<div style="color:#34D399;margin-top:3px;">● LIVE: ${{fmtCoinsHtml(it._live.p1)}}${{it._live.vDrain ? ' · Выкуп/ч: ' + it._live.vDrain : ''}}</div>`
+        : "";
+      tip.innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:5px;">
+          ${{img}}
+          <div>
+            <div style="font-weight:700;font-size:13px;" class="${{it.quality ? 'q-' + it.quality : ''}}">${{it.name_ru}}</div>
+            <div style="font-size:10.5px;color:var(--muted);">${{it.profession !== '—' ? it.profession : it.group}} · Скор: <b>${{it.score}}</b></div>
+          </div>
+        </div>
+        <div>Мин. АХ: <b class="mono">${{fmtCoinsHtml(it.current_min)}}</b> · P25: <span class="mono">${{fmtCoinsHtml(it.p25)}}</span></div>
+        <div>Тренд 7д: ${{trStr}} · Ост.: <span class="mono">${{it.avail}}</span> (${{it.liquidity}})</div>
+        ${{profStr}}
+        ${{liveStr}}
+        <div style="margin-top:5px;font-size:10.5px;color:var(--accent);">Клик — открыть график и снайпер-лимит →</div>
+      `;
+      tip.style.display = "block";
+      tip.style.left = Math.min(window.innerWidth - 325, ev.clientX + 14) + "px";
+      tip.style.top = Math.min(window.innerHeight - 190, ev.clientY + 14) + "px";
+    }});
+    tile.addEventListener("mousemove", ev => {{
+      if (!tip || tip.style.display === "none") return;
+      tip.style.left = Math.min(window.innerWidth - 325, ev.clientX + 14) + "px";
+      tip.style.top = Math.min(window.innerHeight - 190, ev.clientY + 14) + "px";
+    }});
+    tile.addEventListener("mouseleave", () => {{ if (tip) tip.style.display = "none"; }});
+    tile.addEventListener("click", () => {{
+      if (tip) tip.style.display = "none";
+      const it = ITEMS.find(x => String(x.item_id) === tile.dataset.hmid);
+      if (!it) return;
+      const targetView = (it.profession && it.profession !== "—" && document.querySelector(`.nav-btn[data-view="${{it.profession}}"]`))
+        ? it.profession : "ALL";
+      setActiveView(targetView, targetView === "ALL" ? "Весь рынок" : targetView);
+      const sec = document.getElementById("inspectorSection");
+      if (sec && sec.classList.contains("dock-collapsed")) {{
+        sec.classList.remove("dock-collapsed");
+        const b = document.getElementById("toggleDockBtn");
+        if (b) b.textContent = "▲ Свернуть панель";
+      }}
+      drawDynamicsChart(it);
+      tbody.querySelectorAll("tr.selected-row").forEach(x => x.classList.remove("selected-row"));
+      tbody.querySelector(`tr[data-id="${{it.item_id}}"]`)?.classList.add("selected-row");
+      window.scrollTo({{ top: 0, behavior: "smooth" }});
+    }});
+  }});
+
+  stage.querySelectorAll(".hm-sector-head[data-hmsec]").forEach(hd => {{
+    hd.addEventListener("click", () => {{
+      const secName = hd.dataset.hmsec;
+      const navExists = document.querySelector(`.nav-btn[data-view="${{secName}}"]`);
+      setActiveView(navExists ? secName : "ALL", navExists ? secName : "Весь рынок");
+    }});
+  }});
+}}
+
+document.querySelectorAll("#hmColorGroup .seg-btn[data-hmcolor]").forEach(btn => {{
+  btn.addEventListener("click", () => {{
+    hmColorMode = btn.dataset.hmcolor;
+    document.querySelectorAll("#hmColorGroup .seg-btn").forEach(b => b.classList.toggle("active", b === btn));
+    renderHeatmap();
+  }});
+}});
+document.querySelectorAll("#hmSizeGroup .seg-btn[data-hmsize]").forEach(btn => {{
+  btn.addEventListener("click", () => {{
+    hmSizeMode = btn.dataset.hmsize;
+    document.querySelectorAll("#hmSizeGroup .seg-btn").forEach(b => b.classList.toggle("active", b === btn));
+    renderHeatmap();
+  }});
+}});
+document.getElementById("hmLiquidOnlyBtn")?.addEventListener("click", e => {{
+  hmLiquidOnly = !hmLiquidOnly;
+  e.currentTarget.classList.toggle("active", hmLiquidOnly);
+  renderHeatmap();
+}});
+document.getElementById("hmLiveOnlyBtn")?.addEventListener("click", e => {{
+  hmLiveOnly = !hmLiveOnly;
+  e.currentTarget.classList.toggle("active", hmLiveOnly);
+  renderHeatmap();
+}});
+window.addEventListener("resize", () => {{
+  if (currentView === "heatmap") renderHeatmap();
+}});
+
+document.querySelectorAll("#scenarioBar .sc-btn[data-scenario]").forEach(btn => {{
+  btn.addEventListener("click", () => {{
+    const sc = btn.dataset.scenario;
+    activeScenario = (activeScenario === sc) ? "" : sc;
+    document.querySelectorAll("#scenarioBar .sc-btn[data-scenario]").forEach(b => b.classList.toggle("active", b.dataset.scenario === activeScenario));
+    document.getElementById("clearScenarioBtn")?.classList.toggle("hidden", !activeScenario);
+    if (activeScenario === "craft") {{ sortKey = "craft_profit"; sortDir = -1; }}
+    else if (activeScenario === "dip7d") {{ sortKey = "trend_pct"; sortDir = 1; currentView = "ALL"; }}
+    else if (activeScenario === "pump7d") {{ sortKey = "trend_pct"; sortDir = -1; currentView = "ALL"; }}
+    else if (activeScenario === "sniper") {{ sortKey = "score"; sortDir = -1; currentView = "ALL"; }}
+    document.querySelectorAll(".nav-btn[data-view]").forEach(x => x.classList.toggle("active", x.dataset.view === currentView));
+    document.querySelectorAll(".prof-tab[data-view]").forEach(x => x.classList.toggle("active", x.dataset.view === currentView));
+    renderLimit = 200;
+    renderTable();
+  }});
+}});
+document.getElementById("clearScenarioBtn")?.addEventListener("click", () => {{
+  activeScenario = "";
+  document.querySelectorAll("#scenarioBar .sc-btn[data-scenario]").forEach(b => b.classList.remove("active"));
+  document.getElementById("clearScenarioBtn")?.classList.add("hidden");
+  sortKey = "score"; sortDir = -1;
+  renderLimit = 200;
+  renderTable();
+}});
+
 document.getElementById("loadMoreBtn").addEventListener("click", () => {{ renderLimit += 200; renderTable(); }});
 document.getElementById("onlyCraftableBtn").addEventListener("click", e => {{ onlyCraftable = !onlyCraftable; e.target.classList.toggle("active", onlyCraftable); renderLimit = 200; renderTable(); }});
 document.getElementById("onlySignalsBtn").addEventListener("click", e => {{ onlySignals = !onlySignals; e.target.classList.toggle("active", onlySignals); renderLimit = 200; renderTable(); }});
@@ -3333,9 +4971,16 @@ document.getElementById("searchBox").addEventListener("input", e => {{
   else renderTable();
 }});
 document.addEventListener("keydown", e => {{
-  if ((e.key === "/" || (e.ctrlKey && e.key.toLowerCase() === "k")) && document.activeElement !== document.getElementById("searchBox")) {{
+  const sb = document.getElementById("searchBox");
+  if ((e.key === "/" || (e.ctrlKey && e.key.toLowerCase() === "k")) && document.activeElement !== sb) {{
     e.preventDefault();
-    document.getElementById("searchBox").focus();
+    sb?.focus();
+  }} else if (e.key === "Escape" && document.activeElement === sb) {{
+    sb.value = "";
+    currentQuery = "";
+    sb.blur();
+    if (currentView === "live_scan") renderLiveScanView();
+    else renderTable();
   }}
 }});
 document.querySelectorAll(".quick-pill[data-id], .dt-bar-row[data-id]").forEach(el => {{
@@ -3539,6 +5184,465 @@ if (location.protocol.startsWith("http")) {{
   }};
   setTimeout(checkFresh, 2500);
   setInterval(checkFresh, 300000);
+}}
+// --- 3-PILLAR MCKINSEY INTELLIGENCE RENDERERS ---
+function jumpToItemById(itemId) {{
+  const it = ITEMS.find(x => Number(x.item_id) === Number(itemId));
+  if (!it) return;
+  const targetView = (it.profession && it.profession !== "—" && document.querySelector(`.nav-btn[data-view="${{it.profession}}"]`))
+    ? it.profession : "ALL";
+  setActiveView(targetView, targetView === "ALL" ? "Весь рынок" : targetView);
+  const sec = document.getElementById("inspectorSection");
+  if (sec && sec.classList.contains("dock-collapsed")) {{
+    sec.classList.remove("dock-collapsed");
+    const b = document.getElementById("toggleDockBtn");
+    if (b) b.textContent = "▲ Свернуть панель";
+  }}
+  drawDynamicsChart(it);
+  tbody.querySelectorAll("tr.selected-row").forEach(x => x.classList.remove("selected-row"));
+  tbody.querySelector(`tr[data-id="${{it.item_id}}"]`)?.classList.add("selected-row");
+  window.scrollTo({{ top: 0, behavior: "smooth" }});
+}}
+
+function renderMacroPulse() {{
+  const m = INTEL && INTEL.macro ? INTEL.macro : null;
+  const kpiEl = document.getElementById("hourlyKpiGrid");
+  const stripEl = document.getElementById("sectorMomentumStrip");
+  if (!m || !kpiEl) return;
+
+  const idxSign = m.price_index_7d > 0 ? "+" : "";
+  const idxCol = m.regime_tone === "pos" ? "#34D399" : m.regime_tone === "neg" ? "#FB7185" : "#38BDF8";
+  const topSec = (m.sectors && m.sectors.length) ? m.sectors[0] : null;
+  const botSec = (m.sectors && m.sectors.length > 1) ? m.sectors[m.sectors.length - 1] : null;
+
+  kpiEl.innerHTML = `
+    <div class="card">
+      <div class="card-label">Индекс цен сервера (7д)</div>
+      <div class="card-val" style="color:${{idxCol}};">${{idxSign}}${{m.price_index_7d}}%</div>
+      <div class="card-sub">${{m.regime}}</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Ширина рынка (Breadth)</div>
+      <div class="card-val" style="font-size:18px;">
+        <span style="color:#34D399;">▲ ${{m.breadth_up_pct}}%</span>
+        <span style="color:var(--muted);font-size:13px;margin:0 4px;">/</span>
+        <span style="color:#FB7185;">▼ ${{m.breadth_down_pct}}%</span>
+      </div>
+      <div class="breadth-bar"><div class="breadth-up" style="width:${{m.breadth_up_pct}}%;"></div><div class="breadth-dn" style="width:${{m.breadth_down_pct}}%;"></div></div>
+    </div>
+    <div class="card">
+      <div class="card-label">Окна входа (Дно vs Пик)</div>
+      <div class="card-val" style="font-size:18px;">
+        <span style="color:#34D399;">${{m.at_floor_cnt}}</span> <span style="font-size:12px;color:var(--muted);font-weight:500;">на дне</span>
+        <span style="color:var(--muted);margin:0 4px;">·</span>
+        <span style="color:#FBBF24;">${{m.at_peak_cnt}}</span> <span style="font-size:12px;color:var(--muted);font-weight:500;">на пике</span>
+      </div>
+      <div class="card-sub">Ликвидные позиции у P20 / P80 за 7д</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Лидер / Аутсайдер сектора</div>
+      <div class="card-val" style="font-size:16px;color:#34D399;">${{topSec ? topSec.name + ' (' + (topSec.avg_trend > 0 ? '+' : '') + topSec.avg_trend + '%)' : '—'}}</div>
+      <div class="card-sub">${{botSec ? 'Аутсайдер: ' + botSec.name + ' (' + (botSec.avg_trend > 0 ? '+' : '') + botSec.avg_trend + '%)' : '—'}}</div>
+    </div>
+  `;
+
+  if (stripEl && Array.isArray(m.sectors)) {{
+    stripEl.innerHTML = m.sectors.slice(0, 8).map(s => {{
+      const col = s.avg_trend >= 2 ? "#34D399" : s.avg_trend <= -2 ? "#FB7185" : "#94A3B8";
+      const sgn = s.avg_trend > 0 ? "+" : "";
+      return `
+        <div class="sec-pill" data-secjump="${{s.name.replace(/"/g, '&quot;')}}">
+          <div class="sec-pill-top">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{s.name}}</span>
+            <span class="mono" style="color:${{col}};flex-shrink:0;">${{sgn}}${{s.avg_trend}}%</span>
+          </div>
+          <div class="sec-pill-sub">${{s.cnt}} ликв. · <span style="color:#34D399;">${{s.floor_cnt}} на дне</span></div>
+        </div>
+      `;
+    }}).join("");
+    stripEl.querySelectorAll(".sec-pill[data-secjump]").forEach(el => {{
+      el.addEventListener("click", () => {{
+        const nm = el.dataset.secjump;
+        const navExists = document.querySelector(`.nav-btn[data-view="${{nm}}"]`);
+        setActiveView(navExists ? nm : "ALL", navExists ? nm : "Весь рынок");
+      }});
+    }});
+  }}
+}}
+
+document.getElementById("openMapLink")?.addEventListener("click", e => {{
+  e.preventDefault();
+  setActiveView("heatmap", "Карта рынка");
+}});
+
+function renderSellGauge(ease, ttsLbl, tier, isLive) {{
+  const col = tier === "instant" ? "#34D399" : tier === "fast" ? "#38BDF8" : tier === "med" ? "#F59E0B" : "#FB7185";
+  const ico = tier === "instant" ? "⚡" : tier === "fast" ? "●" : tier === "med" ? "◐" : "○";
+  const tip = isLive ? "По реальному LIVE-выкупу vDrain из аддона" : "Оценка по часовым снимкам API";
+  return `<span class="sell-gauge" title="${{tip}} · Простота продажи: ${{ease}}/100">` +
+    `<span class="sell-track"><span class="sell-fill" style="width:${{Math.max(10, Math.min(100, ease || 15))}}%;background:${{col}};"></span></span>` +
+    `<span class="mono" style="font-size:11px;color:${{col}};font-weight:600;">${{ico}} ${{ttsLbl || '—'}}</span>` +
+  `</span>`;
+}}
+
+let activeSniperTactic = (INTEL && INTEL.sniper && INTEL.sniper.counts && INTEL.sniper.counts.live_dips > 0) ? "live_dips" : "all";
+const TACTIC_META = {{
+  all: {{ title: "Все тактики", icon: "🎯", desc: "Общий рейтинг лучших снайп-позиций по EV-скору", col: "#38BDF8" }},
+  live_dips: {{ title: "LIVE-Просадки", icon: "🔥", desc: "Живой скан аддона: реальные шт/мин, размер рынка (з/ч), частота и длительность просадок.", col: "#34D399" }},
+  micro_flip: {{ title: "Микро-Флип", icon: "⚡", desc: "Высокий оборот + дневная волна ≥10%. Быстрый возврат золота (1–4ч).", col: "#38BDF8" }},
+  wall_reset: {{ title: "Сброс стены", icon: "🧱", desc: "Цена на АХ сильно ниже P25/p2. Выкуп тонкой стенки и релист на P25.", col: "#F59E0B" }},
+  swing_dip: {{ title: "Свинг / Дно 7д", icon: "📉", desc: "Товар на 7-дневном дне (P20) с доказанным отскоком к P80.", col: "#C084FC" }},
+  floor_zero_risk: {{ title: "Вендор / DE-Пол", icon: "🛡", desc: "Цена ниже вендора или распыла — 0% риска убытка.", col: "#94A3B8" }},
+}};
+
+let sniperSortKey = "units_per_min";
+let sniperSortDir = -1;
+
+function renderSniperHub() {{
+  const sn = INTEL && INTEL.sniper ? INTEL.sniper : null;
+  const macro = INTEL && INTEL.macro ? INTEL.macro : null;
+  if (!sn) return;
+
+  // 1. Global 24h Local-Time Clock
+  const barsEl = document.getElementById("sniperGlobalBars");
+  const verdEl = document.getElementById("sniperClockVerdict");
+  if (barsEl && macro && Array.isArray(macro.hourly_global)) {{
+    const tzOffMin = -new Date().getTimezoneOffset();
+    const tzOffH = Math.round(tzOffMin / 60);
+    const localVals = new Array(24).fill(0);
+    for (let uh = 0; uh < 24; uh++) {{
+      const lh = ((uh + tzOffH) % 24 + 24) % 24;
+      localVals[lh] = macro.hourly_global[uh] || 0;
+    }}
+    const mn = Math.min(...localVals), mx = Math.max(...localVals), sp = Math.max(0.5, mx - mn);
+    let bestBuy = 0, bestSell = 0;
+    localVals.forEach((v, h) => {{ if (v < localVals[bestBuy]) bestBuy = h; if (v > localVals[bestSell]) bestSell = h; }});
+    const nowH = new Date().getHours();
+    const pad2 = n => String(n).padStart(2, "0");
+
+    barsEl.innerHTML = localVals.map((v, h) => {{
+      const pct = Math.max(12, Math.round(((v - mn) / sp) * 100));
+      let bg = "rgba(148,163,184,0.28)";
+      if (h === bestBuy || v <= mn + sp * 0.22) bg = "rgba(16,185,129,0.78)";
+      else if (h === bestSell || v >= mx - sp * 0.22) bg = "rgba(245,158,11,0.78)";
+      const ring = h === nowH ? "box-shadow:0 0 0 1.5px #38BDF8;" : "";
+      return `<div class="gh-bar" style="height:${{pct}}%;background:${{bg}};${{ring}}" title="${{pad2(h)}}:00 (местн.): ${{v > 0 ? '+' : ''}}${{v.toFixed(1)}}% к 7д медиане"></div>`;
+    }}).join("");
+
+    if (verdEl) {{
+      verdEl.innerHTML = `Лучшее окно снайпа/закупа: <b style="color:#34D399;">${{pad2(bestBuy)}}:00 (${{localVals[bestBuy].toFixed(1)}}%)</b> · Пик цен для продажи: <b style="color:#FBBF24;">${{pad2(bestSell)}}:00 (+${{localVals[bestSell].toFixed(1)}}%)</b> · Сейчас: <b style="color:#38BDF8;">${{pad2(nowH)}}:00</b>`;
+    }}
+  }}
+
+  // 2. 5 Tactical Playbook Cards
+  const cardsEl = document.getElementById("sniperTacticCards");
+  if (cardsEl) {{
+    const order = ["live_dips", "micro_flip", "wall_reset", "swing_dip", "floor_zero_risk"];
+    cardsEl.innerHTML = order.map(k => {{
+      const m = TACTIC_META[k];
+      const cnt = (sn.counts && sn.counts[k]) || 0;
+      const act = activeSniperTactic === k ? "active" : "";
+      return `
+        <div class="tactic-card ${{act}}" data-stactic="${{k}}">
+          <div class="tactic-title">
+            <span>${{m.icon}} ${{m.title}}</span>
+            <span class="mono" style="color:${{m.col}};font-size:13px;">${{cnt}}</span>
+          </div>
+          <div class="tactic-desc">${{m.desc}}</div>
+        </div>
+      `;
+    }}).join("");
+    cardsEl.querySelectorAll(".tactic-card[data-stactic]").forEach(c => {{
+      c.addEventListener("click", () => {{
+        const t = c.dataset.stactic;
+        activeSniperTactic = (activeSniperTactic === t) ? "all" : t;
+        renderSniperHub();
+      }});
+    }});
+  }}
+
+  // 3. Sniper Playbook Table (default sorted by units_per_min = шт/м DESC)
+  const bodyEl = document.getElementById("sniperHubBody");
+  if (!bodyEl) return;
+  const rows = (sn.rows || [])
+    .filter(r => activeSniperTactic === "all" || r.tactic === activeSniperTactic)
+    .sort((a, b) => ((Number(a[sniperSortKey]) || 0) - (Number(b[sniperSortKey]) || 0)) * sniperSortDir);
+  document.querySelectorAll("#sniperHubTable th[data-ssort]").forEach(th => {{
+    const k = th.dataset.ssort;
+    const base = th.textContent.replace(/\s*[▲▼]$/, "");
+    th.classList.toggle("active-sort", k === sniperSortKey);
+    th.textContent = k === sniperSortKey ? `${{base}} ${{sniperSortDir < 0 ? '▼' : '▲'}}` : base;
+  }});
+
+  if (!rows.length) {{
+    bodyEl.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:24px;">По выбранной тактике сейчас нет активных позиций — кликните по карточке ещё раз, чтобы показать все.</td></tr>`;
+    return;
+  }}
+
+  const tzOffH = Math.round(-new Date().getTimezoneOffset() / 60);
+  const pad2H = n => String(((n + tzOffH) % 24 + 24) % 24).padStart(2, "0");
+
+  bodyEl.innerHTML = rows.map(r => {{
+    const m = TACTIC_META[r.tactic] || TACTIC_META.all;
+    const iconTag = r.icon ? `<img class="item-icon" src="${{r.icon}}" loading="lazy" alt="" />` : "";
+    const qCls = r.quality ? `q-${{r.quality}}` : "";
+    const upm = r.units_per_min >= 10 ? r.units_per_min.toFixed(1) : r.units_per_min.toFixed(2);
+    const liveTag = r.is_live_vel ? `<span class="live-mini-pill">LIVE</span>` : "";
+    const ghrTxt = r.market_gold_hr >= 1 ? `${{Math.round(r.market_gold_hr)}} з/ч` : `${{(r.market_gold_hr || 0).toFixed(1)}} з/ч`;
+    const knifeTag = r.falling_knife
+      ? `<span class="badge sig-bad" style="margin-left:5px;font-size:9.5px;padding:1px 5px;" title="Тренд ${{r.trend_pct}}% — лимит автоматически углублён">⚠ Нож ${{r.trend_pct}}%</span>`
+      : "";
+    const compBadge = r.comp_tier === "low"
+      ? `<span style="color:#34D399;font-size:10.5px;margin-left:5px;" title="Высокий WinRate / долго живут просадки — низкая конкуренция">🟢 Свободно</span>`
+      : r.comp_tier === "bots"
+      ? `<span style="color:#FB7185;font-size:10.5px;margin-left:5px;" title="Низкий WinRate или мгновенный выкуп ботами">🔴 Боты</span>`
+      : "";
+
+    let dipCell = `<span style="color:var(--muted);font-size:11px;">${{r.why}}</span>${{compBadge}}`;
+    if (r.dips > 0) {{
+      const pDepth = r.dip_depth > 0 ? `<span style="color:#FBBF24;margin-left:4px;">-${{r.dip_depth}}%</span>` : "";
+      const pDur = r.dip_dur > 0 ? `<span style="color:#94A3B8;margin-left:4px;" title="Среднее время жизни просадки">⏱${{r.dip_dur}}с</span>` : "";
+      const pWr = r.win_rate !== null && r.win_rate !== undefined ? `<span style="color:${{r.win_rate >= 60 ? '#34D399' : '#38BDF8'}};margin-left:4px;font-weight:700;">WR ${{r.win_rate}}%</span>` : "";
+      dipCell = `<div><span class="mono" style="font-size:11.5px;"><b style="color:#E2E8F0;">${{r.dips}}</b> прос.${{pDepth}}${{pDur}}${{pWr}}</span>${{compBadge}}</div>`;
+    }}
+
+    const exitTxt = (r.exit_kind === "hold_peak" && r.sell_h !== null)
+      ? `⏳ До ${{pad2H(r.sell_h)}}:00`
+      : (r.exit_lbl || "📌 Релист на P25");
+    const exitCol = r.exit_kind === "craft" ? "#C084FC" : r.exit_kind === "fast_p2" ? "#34D399" : r.exit_kind === "hold_peak" ? "#FBBF24" : "#94A3B8";
+    const evCol = r.ev_gold_hr >= 25 ? "#34D399" : r.ev_gold_hr >= 5 ? "#38BDF8" : "#94A3B8";
+
+    const evTip = `<b>Расчёт EV (з/ч) — ${{r.name_ru.replace(/"/g, '&quot;')}}</b><br>` +
+      `• Просадок/ч: <b>${{r.dips_per_hr ?? '—'}}</b><br>` +
+      `• Профит за 1 клик (×${{r.est_lot_qty}}): <b>+${{fmtCopper(r.deal_profit)}}</b><br>` +
+      `• WinRate: <b>${{r.wr_eff_pct ?? 55}}%</b>${{r.win_rate == null ? ' (баз.)' : ' (LIVE)'}}<br>` +
+      `• Коэф. сбыта (TTS): <b>×${{r.tts_mult ?? 1}}</b> (${{r.tts_lbl}})<br>` +
+      `• Защита от ножа: <b>×${{r.knife_mult ?? 1}}</b> (тренд ${{r.trend_pct > 0 ? '+' : ''}}${{r.trend_pct}}%)<br>` +
+      `<div style='margin-top:4px;padding-top:4px;border-top:1px solid rgba(148,163,184,0.2);color:#34D399;font-weight:700;'>Итого: ${{r.ev_gold_hr >= 1 ? r.ev_gold_hr.toFixed(1) : r.ev_gold_hr.toFixed(2)}} з/ч на 1 слот</div>`;
+    const volTip = `<b>Оборот рынка — ${{r.name_ru.replace(/"/g, '&quot;')}}</b><br>` +
+      `• Скорость выкупа: <b>${{upm}} шт/мин</b> (${{r.is_live_vel ? 'живой vDrain из аддона' : 'оценка по снимкам API'}})<br>` +
+      `• Денежный объём рынка: <b>${{ghrTxt}}</b> (все покупки сервера в час)<br>` +
+      `• Сейчас на АХ: <b>${{r.avail}} шт.</b> (${{r.liquidity}})`;
+    const capTip = `<b>Умный лимит — ${{fmtCopper(r.smart_cap)}}</b><br>` +
+      `• Текущий мин. АХ: <b>${{fmtCopper(r.cur_min)}}</b><br>` +
+      `• Цель продажи: <b>${{fmtCopper(r.target_sell)}}</b><br>` +
+      `• Чистая маржа/шт (-5% АХ): <b>+${{fmtCopper(r.net_margin)}} (+${{r.margin_pct}}%)</b>` +
+      `${{r.falling_knife ? '<br><span style=\"color:#FB7185;\">⚠ Активна защита от падающего ножа (лимит углублён).</span>' : ''}}`;
+
+    return `
+      <tr data-jump-id="${{r.item_id}}" style="cursor:pointer;">
+        <td><span class="item-cell">${{iconTag}}<span style="display:inline-flex;flex-direction:column;min-width:0;"><span class="item-name-txt ${{qCls}}" style="max-width:205px;">${{r.name_ru}}</span><span style="font-size:10px;color:${{m.col}};">${{m.icon}} ${{m.title}}${{knifeTag}}</span></span></span></td>
+        <td class="mono num" data-mtip="${{evTip.replace(/"/g, '&quot;')}}"><span class="has-mtip"><b style="color:${{evCol}};font-size:13px;">${{r.ev_gold_hr >= 1 ? r.ev_gold_hr.toFixed(1) : r.ev_gold_hr.toFixed(2)}}</b> <span style="color:var(--muted);font-size:10px;">з/ч</span></span></td>
+        <td class="mono num" data-mtip="${{volTip.replace(/"/g, '&quot;')}}"><div><b>${{upm}}</b> <span style="color:var(--muted);font-size:10px;">шт/м</span>${{liveTag}}</div><div style="font-size:10px;color:#94A3B8;">${{ghrTxt}}</div></td>
+        <td>${{dipCell}}</td>
+        <td>${{renderSellGauge(r.sell_ease, r.tts_lbl, r.tts_tier, r.is_live_vel)}}</td>
+        <td class="mono num" style="color:#38BDF8;font-weight:700;" data-mtip="${{capTip.replace(/"/g, '&quot;')}}"><span class="has-mtip">${{fmtCoinsHtml(r.smart_cap)}}</span></td>
+        <td class="mono num"><div><b class="pos">+${{fmtCoinsHtml(r.deal_profit)}}</b> <span style="font-size:10px;color:var(--muted);">×${{r.est_lot_qty}}</span></div><div style="font-size:10px;color:#94A3B8;">+${{r.margin_pct}}% / шт</div></td>
+        <td style="font-size:11.5px;font-weight:600;color:${{exitCol}};white-space:nowrap;" title="${{r.craft_target ? 'Сырьё для прибыльного крафта: ' + r.craft_target : exitTxt}}">${{exitTxt}}</td>
+        <td><button class="btn" data-snipe-copy="${{r.item_id}}=${{r.smart_cap}}" style="padding:3px 7px;font-size:11px;color:#FBBF24;border-color:rgba(245,158,11,0.35);" title="Скопировать лимит в ForeverSniper">📋</button></td>
+      </tr>
+    `;
+  }}).join("");
+
+  bodyEl.querySelectorAll("tr[data-jump-id]").forEach(tr => {{
+    tr.addEventListener("click", () => jumpToItemById(tr.dataset.jumpId));
+  }});
+  bodyEl.querySelectorAll("button[data-snipe-copy]").forEach(b => {{
+    b.addEventListener("click", ev => {{
+      ev.stopPropagation();
+      navigator.clipboard?.writeText(`# GoblinBroker:Forever\\n${{b.dataset.snipeCopy}}`);
+      showToastMsg("Лимит скопирован для ForeverSniper!");
+    }});
+  }});
+}}
+
+document.querySelectorAll("#sniperHubTable th[data-ssort]").forEach(th => {{
+  th.addEventListener("click", () => {{
+    const k = th.dataset.ssort;
+    if (sniperSortKey === k) sniperSortDir = -sniperSortDir;
+    else {{ sniperSortKey = k; sniperSortDir = -1; }}
+    renderSniperHub();
+  }});
+}});
+
+document.getElementById("sniperExportTop20Btn")?.addEventListener("click", () => {{
+  const sn = INTEL && INTEL.sniper ? INTEL.sniper : null;
+  if (!sn) return;
+  const best20 = [...(sn.rows || [])]
+    .filter(r => !r.falling_knife && r.comp_tier !== "bots" && r.units_per_min > 0)
+    .sort((a, b) => (b.units_per_min - a.units_per_min) || (b.ev_gold_hr - a.ev_gold_hr))
+    .slice(0, 20);
+  if (!best20.length) return;
+  const out = "# GoblinBroker:Forever\\n" + best20.map(r => `${{r.item_id}}=${{r.smart_cap}}`).join(";");
+  navigator.clipboard?.writeText(out);
+  showToastMsg(`Скопирован Топ-${{best20.length}} Watchlist (макс. шт/м, без падающих ножей и бот-гонки)!`, 2600);
+}});
+
+document.getElementById("sniperExportActiveBtn")?.addEventListener("click", () => {{
+  const sn = INTEL && INTEL.sniper ? INTEL.sniper : null;
+  if (!sn) return;
+  const rows = (sn.rows || []).filter(r => activeSniperTactic === "all" || r.tactic === activeSniperTactic).slice(0, 50);
+  if (!rows.length) return;
+  const out = "# GoblinBroker:Forever\\n" + rows.map(r => `${{r.item_id}}=${{r.smart_cap}}`).join(";");
+  navigator.clipboard?.writeText(out);
+  showToastMsg(`Скопировано ${{rows.length}} умных лимитов (${{(TACTIC_META[activeSniperTactic] || TACTIC_META.all).title}})!`);
+}});
+
+let activeProfSubTab = "ranking";
+function renderProfHub() {{
+  const pr = INTEL && INTEL.professions ? INTEL.professions : null;
+  if (!pr) return;
+
+  // 1. Profession Ranking Cards
+  const gridEl = document.getElementById("profRankGrid");
+  if (gridEl) {{
+    gridEl.innerHTML = (pr.ranking || []).map((p, idx) => `
+      <div class="prof-rank-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span style="font-size:13.5px;font-weight:700;">#${{idx + 1}} ${{p.profession}}</span>
+          <span class="badge" style="background:rgba(15,23,42,0.85);color:#E2E8F0;border:1px solid var(--border-strong);">${{p.verdict}}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:2px;gap:6px;">
+          <span class="meta" style="white-space:nowrap;">Потенциал / день:</span>
+          <span class="mono pos" style="font-size:14.5px;white-space:nowrap;">${{fmtCoinsHtml(p.daily_gold)}}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);">
+          <span>Профитных рецептов: <b style="color:var(--text);">${{p.profitable_cnt}}</b></span>
+          <span>Мед. ROI: <b style="color:#34D399;">+${{p.median_roi}}%</b></span>
+        </div>
+        <div style="font-size:11.5px;padding-top:6px;border-top:1px solid var(--border);display:flex;justify-content:space-between;gap:6px;cursor:pointer;" data-jump-id="${{p.best_id}}">
+          <span style="color:var(--accent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">★ ${{p.best_name}}</span>
+          <span class="mono pos" style="flex-shrink:0;">+${{fmtCoinsHtml(p.best_profit)}}</span>
+        </div>
+      </div>
+    `).join("");
+    gridEl.querySelectorAll("[data-jump-id]").forEach(el => {{
+      el.addEventListener("click", () => jumpToItemById(el.dataset.jumpId));
+    }});
+  }}
+
+  // 2. Top-50 Realistic Gold/Day Crafts
+  const tcBody = document.getElementById("profTopCraftsBody");
+  if (tcBody) {{
+    tcBody.innerHTML = (pr.top_crafts || []).map(r => {{
+      const iconTag = r.icon ? `<img class="item-icon" src="${{r.icon}}" loading="lazy" alt="" />` : "";
+      const qCls = r.quality ? `q-${{r.quality}}` : "";
+      const upm = (r.units_per_min || 0) >= 10 ? r.units_per_min.toFixed(1) : (r.units_per_min || 0).toFixed(2);
+      const liveTag = r.is_live_vel ? `<span class="live-mini-pill">LIVE</span>` : "";
+      return `
+        <tr data-jump-id="${{r.item_id}}" style="cursor:pointer;">
+          <td><span class="item-cell">${{iconTag}}<span class="item-name-txt ${{qCls}}" style="max-width:250px;">${{r.name_ru}}</span></span></td>
+          <td style="color:var(--muted);font-size:12px;">${{r.profession}}</td>
+          <td class="mono num" style="color:var(--muted);">${{fmtCoinsHtml(r.cost)}}</td>
+          <td class="mono num pos">+${{fmtCoinsHtml(r.profit)}} <span class="roi-chip roi-pos">+${{r.roi}}%</span></td>
+          <td class="mono num"><b>${{upm}}</b> <span style="color:var(--muted);font-size:10.5px;">шт/м</span>${{liveTag}}</td>
+          <td>${{renderSellGauge(r.sell_ease, r.tts_lbl, r.tts_tier, r.is_live_vel)}}</td>
+          <td class="mono num">${{r.is_cd ? r.est_daily + ' шт/д <span style="color:#F59E0B;font-size:10px;">(КД)</span>' : '~' + r.est_daily + ' шт/д'}}</td>
+          <td class="mono num pos" style="font-weight:700;">${{fmtCoinsHtml(r.daily_gold)}}</td>
+        </tr>
+      `;
+    }}).join("");
+    tcBody.querySelectorAll("tr[data-jump-id]").forEach(tr => {{
+      tr.addEventListener("click", () => jumpToItemById(tr.dataset.jumpId));
+    }});
+  }}
+
+  // 3. Disenchanting Matrices (Craft -> DE & AH -> DE)
+  const dcBody = document.getElementById("deCraftBody");
+  const dcCnt = document.getElementById("deCraftCount");
+  if (dcCnt) dcCnt.textContent = `Найдено: ${{(pr.de_craft || []).length}}`;
+  if (dcBody) {{
+    const list = pr.de_craft || [];
+    dcBody.innerHTML = list.length ? list.map(r => {{
+      const iconTag = r.icon ? `<img class="item-icon" src="${{r.icon}}" loading="lazy" alt="" />` : "";
+      return `
+        <tr data-jump-id="${{r.item_id}}" style="cursor:pointer;">
+          <td><span class="item-cell">${{iconTag}}<span class="item-name-txt q-${{r.quality}}" style="max-width:250px;">${{r.name_ru}}</span></span></td>
+          <td style="color:var(--muted);font-size:12px;">${{r.profession}}</td>
+          <td class="mono num" style="color:var(--muted);">${{r.ilvl}}</td>
+          <td style="font-size:12px;color:#C084FC;">✨ ${{r.yield_lbl}}</td>
+          <td class="mono num">${{fmtCoinsHtml(r.craft_cost)}}</td>
+          <td class="mono num" style="color:#38BDF8;">${{fmtCoinsHtml(r.de_ev)}}</td>
+          <td class="mono num pos">+${{fmtCoinsHtml(r.net_profit)}} <span class="roi-chip roi-pos">+${{r.roi}}%</span></td>
+        </tr>
+      `;
+    }}).join("") : `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:18px;">Сейчас нет прибыльных рецептов «Крафт → Распыл» выше +5с после 5% АХ.</td></tr>`;
+    dcBody.querySelectorAll("tr[data-jump-id]").forEach(tr => tr.addEventListener("click", () => jumpToItemById(tr.dataset.jumpId)));
+  }}
+
+  const daBody = document.getElementById("deAhBody");
+  const daCnt = document.getElementById("deAhCount");
+  if (daCnt) daCnt.textContent = `Найдено: ${{(pr.de_ah || []).length}}`;
+  if (daBody) {{
+    const list = pr.de_ah || [];
+    daBody.innerHTML = list.length ? list.map(r => {{
+      const iconTag = r.icon ? `<img class="item-icon" src="${{r.icon}}" loading="lazy" alt="" />` : "";
+      return `
+        <tr data-jump-id="${{r.item_id}}" style="cursor:pointer;">
+          <td><span class="item-cell">${{iconTag}}<span class="item-name-txt q-${{r.quality}}" style="max-width:260px;">${{r.name_ru}}</span></span></td>
+          <td class="mono num" style="color:var(--muted);">${{r.ilvl}}</td>
+          <td style="font-size:12px;color:#C084FC;">✨ ${{r.yield_lbl}}</td>
+          <td class="mono num">${{fmtCoinsHtml(r.ah_min)}}</td>
+          <td class="mono num" style="color:#38BDF8;">${{fmtCoinsHtml(r.de_ev)}}</td>
+          <td class="mono num pos">+${{fmtCoinsHtml(r.net_profit)}} <span class="roi-chip roi-pos">+${{r.roi}}%</span></td>
+          <td class="mono num" style="color:var(--muted);">${{r.avail}}</td>
+        </tr>
+      `;
+    }}).join("") : `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:18px;">Сейчас на АХ нет BoE-вещей дешевле их ожидаемой стоимости распыления (+5с).</td></tr>`;
+    daBody.querySelectorAll("tr[data-jump-id]").forEach(tr => tr.addEventListener("click", () => jumpToItemById(tr.dataset.jumpId)));
+  }}
+}}
+
+document.querySelectorAll("#profHubTabs .sub-tab-btn[data-ptab]").forEach(btn => {{
+  btn.addEventListener("click", () => {{
+    activeProfSubTab = btn.dataset.ptab;
+    document.querySelectorAll("#profHubTabs .sub-tab-btn").forEach(b => b.classList.toggle("active", b === btn));
+    document.getElementById("profPaneRanking")?.classList.toggle("hidden", activeProfSubTab !== "ranking");
+    document.getElementById("profPaneDisenchant")?.classList.toggle("hidden", activeProfSubTab !== "disenchant");
+    document.getElementById("profPaneCooldowns")?.classList.toggle("hidden", activeProfSubTab !== "cooldowns");
+  }});
+}});
+
+// Global delegated rich Obsidian Glass tooltip for any [data-mtip] element
+(() => {{
+  const mt = document.getElementById("metricTooltip");
+  if (!mt) return;
+  let activeEl = null;
+  document.addEventListener("mouseover", ev => {{
+    const el = ev.target && ev.target.closest ? ev.target.closest("[data-mtip]") : null;
+    if (!el || el === activeEl) return;
+    activeEl = el;
+    mt.innerHTML = el.dataset.mtip;
+    mt.style.display = "block";
+    mt.style.left = Math.min(window.innerWidth - 355, ev.clientX + 14) + "px";
+    mt.style.top = Math.min(window.innerHeight - 210, ev.clientY + 14) + "px";
+  }});
+  document.addEventListener("mousemove", ev => {{
+    if (!activeEl || mt.style.display === "none") return;
+    mt.style.left = Math.min(window.innerWidth - 355, ev.clientX + 14) + "px";
+    mt.style.top = Math.min(window.innerHeight - 210, ev.clientY + 14) + "px";
+  }});
+  document.addEventListener("mouseout", ev => {{
+    if (!activeEl) return;
+    const rel = ev.relatedTarget;
+    if (!rel || !activeEl.contains(rel)) {{
+      activeEl = null;
+      mt.style.display = "none";
+    }}
+  }});
+}})();
+
+renderMacroPulse();
+
+if (location.hash === "#map" || location.hash === "#heatmap") {{
+  setActiveView("heatmap", "Карта рынка");
+}} else if (location.hash === "#sniper") {{
+  setActiveView("sniper_hub", "Снайп-Центр");
+}} else if (location.hash === "#professions" || location.hash === "#prof") {{
+  setActiveView("prof_hub", "Профессии и P&L");
+}} else if (location.hash === "#de") {{
+  setActiveView("prof_hub", "Профессии и P&L");
+  document.querySelector('#profHubTabs .sub-tab-btn[data-ptab="disenchant"]')?.click();
 }}
 </script>
 </body>
