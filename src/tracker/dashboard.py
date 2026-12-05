@@ -15,6 +15,35 @@ from .analytics import build_transmute_report
 from .config import DEFAULT_AH_FEE_RATE, format_copper
 from .db import SEED_ITEMS
 
+_FOREVER_CATALOG_CACHE: dict[int, tuple[str, str]] | None = None
+
+
+def _is_placeholder_name(name: str | None) -> bool:
+    if not name:
+        return True
+    s = name.strip()
+    return not s or s.startswith("Item ") or s.startswith("Item #") or s.startswith("Предмет #")
+
+
+def _load_forever_items_catalog() -> dict[int, tuple[str, str]]:
+    """Load bundled WoW: Forever Russian item catalog (item_id -> (name_ru, quality))."""
+    global _FOREVER_CATALOG_CACHE
+    if _FOREVER_CATALOG_CACHE is not None:
+        return _FOREVER_CATALOG_CACHE
+    cat_path = Path(__file__).resolve().parents[2] / "data" / "forever_items_catalog.json"
+    out: dict[int, tuple[str, str]] = {}
+    if cat_path.is_file():
+        try:
+            raw = json.loads(cat_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if isinstance(v, list) and len(v) >= 1 and v[0]:
+                        out[int(k)] = (str(v[0]), str(v[1]) if len(v) >= 2 and v[1] else "COMMON")
+        except Exception:
+            out = {}
+    _FOREVER_CATALOG_CACHE = out
+    return out
+
 # Offline fallback recipes when SQLite `craft_recipes` (synced from `static-forever-eu`) is empty.
 # Live `craft_recipes` rows ALWAYS take priority over this fallback.
 CRAFT_RECIPES: dict[int, tuple[tuple[int, int], ...]] = {
@@ -528,10 +557,14 @@ def build_dashboard_data(
                     raw_prof = "Горное дело"
                 db_recipes[oid] = (parsed_reags, int(cr["output_qty"]), raw_prof)
 
+        forever_catalog = _load_forever_items_catalog()
         all_item_names = {
             int(r["item_id"]): str(r["name_ru"])
             for r in conn.execute("SELECT item_id, name_ru FROM items").fetchall()
         }
+        for fid, (fname, _) in forever_catalog.items():
+            if fid not in all_item_names or _is_placeholder_name(all_item_names.get(fid)):
+                all_item_names[fid] = fname
 
         history_map: dict[int, list[list]] = {}
         hist_sql = """
@@ -619,10 +652,18 @@ def build_dashboard_data(
             else:
                 group_label = "Весь рынок"
 
+            raw_name = str(r["name_ru"]) if r["name_ru"] is not None else ""
+            raw_qual = str(r["quality"]) if r["quality"] else None
+            if iid in forever_catalog:
+                if _is_placeholder_name(raw_name):
+                    raw_name = forever_catalog[iid][0]
+                if not raw_qual:
+                    raw_qual = forever_catalog[iid][1]
+
             items_out.append(
                 DashboardItemRow(
                     item_id=iid,
-                    name_ru=str(r["name_ru"]),
+                    name_ru=raw_name,
                     group_label=group_label,
                     is_craftable=is_craftable,
                     profession_ru=prof_ru,
@@ -641,7 +682,7 @@ def build_dashboard_data(
                     total_available=avail_val,
                     icon_url=str(r["icon_url"]) if r["icon_url"] else None,
                     description_ru=str(r["description_ru"]) if r["description_ru"] else None,
-                    quality=str(r["quality"]) if r["quality"] else None,
+                    quality=raw_qual,
                     reagents_list=active_reags,
                     output_qty=out_qty,
                     trend_pct=trend_pct,
@@ -651,16 +692,27 @@ def build_dashboard_data(
 
     items_out.sort(key=lambda x: (x.group_label, x.name_ru))
     included_ids = {it.item_id for it in items_out}
+    forever_catalog = _load_forever_items_catalog()
     extra_catalog: dict[str, list[str]] = {}
     for cr in conn.execute("SELECT item_id, name_ru, icon_url, quality, category FROM items").fetchall():
         cid = int(cr["item_id"])
         if cid not in included_ids:
+            cname = str(cr["name_ru"]) if cr["name_ru"] is not None else ""
+            cqual = str(cr["quality"]) if cr["quality"] else ""
+            if cid in forever_catalog:
+                if _is_placeholder_name(cname):
+                    cname = forever_catalog[cid][0]
+                if not cqual:
+                    cqual = forever_catalog[cid][1]
             extra_catalog[str(cid)] = [
-                str(cr["name_ru"]),
+                cname,
                 str(cr["icon_url"]) if cr["icon_url"] else "",
-                str(cr["quality"]) if cr["quality"] else "COMMON",
+                cqual or "COMMON",
                 _classify_item_group(cid, str(cr["category"] or "other")),
             ]
+    for cid, (cname, cqual) in forever_catalog.items():
+        if cid not in included_ids and str(cid) not in extra_catalog:
+            extra_catalog[str(cid)] = [cname, "", cqual or "COMMON", "Весь рынок"]
     transmutes = build_transmute_report(conn, ah_fee_rate=ah_fee_rate, history_days=7, now=ref_now)
 
     return {
