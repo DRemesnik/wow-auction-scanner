@@ -276,6 +276,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--media", action="store_true", help="Sync item icons and descriptions")
     p_sync.add_argument("--workers", type=int, default=20, help="Concurrent API workers (default: 20)")
 
+    p_cmp = sub.add_parser("compact-db", help="Run tiered exponential compaction (1h / 4h / 6h / 1d medians)")
+    p_cmp.add_argument("--max-days", type=int, default=90, help="Prune snapshots older than N days (default: 90)")
+
     return parser
 
 
@@ -315,6 +318,19 @@ def cmd_dashboard(args: argparse.Namespace, cfg: TrackerConfig) -> int:
     return 0
 
 
+def cmd_compact_db(args: argparse.Namespace, cfg: TrackerConfig) -> int:
+    from .compaction import compact_snapshots_tiered
+
+    with connect_db(cfg.db_path) as conn:
+        init_db(conn, with_seed=True)
+        res = compact_snapshots_tiered(conn, max_days=args.max_days)
+    print(
+        f"Compacted DB: snapshots {res['before_snapshots']} -> {res['after_snapshots']} "
+        f"(buckets_merged={res['buckets_merged']}, pruned_old={res['pruned_old']})"
+    )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -334,6 +350,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return cmd_dashboard(args, cfg)
     if args.command == "sync-static":
         return cmd_sync_static(args, cfg)
+    if args.command == "compact-db":
+        return cmd_compact_db(args, cfg)
     parser.print_help()
     return 1
 

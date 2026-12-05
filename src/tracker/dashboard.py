@@ -576,7 +576,8 @@ def build_dashboard_data(
             _latest_dt = datetime.fromisoformat(str(latest_snap["captured_at"]).replace("Z", "+00:00"))
         except Exception:
             _latest_dt = ref_now
-        _hist_cutoff = (_latest_dt - _td(days=10)).isoformat()
+        # With tiered exponential compaction (1h/4h/6h/1d), 90 days of history stays super compact!
+        _hist_cutoff = (_latest_dt - _td(days=90)).isoformat()
         _hist_where = "WHERE s.captured_at >= ?" + (" AND s.house_id = ?" if house_id is not None else "")
         _hist_params = (_hist_cutoff, house_id) if house_id is not None else (_hist_cutoff,)
         hist_sql = f"""

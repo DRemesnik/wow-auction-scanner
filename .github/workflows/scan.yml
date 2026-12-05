@@ -69,27 +69,12 @@ jobs:
               python -m tracker.cli sync-static --workers 12
               python -m tracker.cli sync-static --media --workers 12
             fi
+            python -m tracker.cli compact-db --max-days 90
             python -m tracker.cli fetch-api
           fi
 
-      - name: Prune DB older than 14 days and publish to gh-pages
+      - name: Compress DB and publish to gh-pages
         run: |
-          python - <<'PY'
-          import sqlite3
-          conn = sqlite3.connect("data/ah_tracker.sqlite")
-          cur = conn.cursor()
-          cur.execute("""
-              DELETE FROM auction_observations
-              WHERE snapshot_id IN (
-                  SELECT snapshot_id FROM snapshots
-                  WHERE captured_at < datetime('now', '-14 days')
-              )
-          """)
-          cur.execute("DELETE FROM snapshots WHERE captured_at < datetime('now', '-14 days')")
-          conn.commit()
-          cur.execute("VACUUM")
-          conn.close()
-          PY
           gzip -c -6 data/ah_tracker.sqlite > _pages/ah_tracker.sqlite.gz
           rm -f _pages/ah_tracker.sqlite
           cp data/dashboard.html _pages/index.html
