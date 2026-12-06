@@ -2,7 +2,7 @@
 ## Title: Goblin Broker: Forever Sniper
 ## Notes: Legal 1-click AH sniper synced from Goblin Broker: Forever
 ## Author: Goblin Broker: Forever
-## Version: 3.2.0.35
+## Version: 4.0.0.36
 ## SavedVariables: ForeverSniperDB
 
 ForeverSniper.lua
