@@ -5,6 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Goblin Broker: Forever — Квантовый терминал аукциона WoW: Forever</title>
 <meta name="description" content="Квантовая аналитика аукциона WoW: Forever EU Орда: ForeverSniper (120мс), тепловая карта рынка, реальные шт/мин, Time-to-Sell и арбитраж распыления." />
+<meta property="og:type" content="website" />
+<meta property="og:title" content="Goblin Broker: Forever — Квантовый терминал аукциона WoW" />
+<meta property="og:description" content="Миллисекундный внутриигровой радар ForeverSniper (120ms) и 90-дневная аналитика EU Орда: реальные шт/мин, время сбыта TTS, защита от падающих ножей и Топ-20 Watchlist." />
+<meta property="og:url" content="https://dremesnik.github.io/wow-auction-scanner/promo/" />
+<meta property="og:image" content="https://dremesnik.github.io/wow-auction-scanner/promo/assets/ui_overview.png" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="Goblin Broker: Forever — Квантовый терминал аукциона WoW" />
+<meta name="twitter:description" content="Миллисекундный радар в игре и 90-дневная аналитика аукциона EU Орда в одном стеклянном интерфейсе." />
+<meta name="twitter:image" content="https://dremesnik.github.io/wow-auction-scanner/promo/assets/ui_overview.png" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2305070B'/%3E%3Cpath d='M16 4L27 16L16 28L5 16Z' fill='none' stroke='%2338BDF8' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='16' r='4.2' fill='%2334D399'/%3E%3C/svg%3E" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -282,6 +292,159 @@
     position: relative; border-radius: 15px; overflow: hidden;
     aspect-ratio: 16 / 9; background: #070A10;
     border: 1px solid rgba(255, 255, 255, 0.08);
+    cursor: zoom-in;
+  }
+  .sc-zoom-hint {
+    position: absolute; bottom: 14px; right: 16px; z-index: 20;
+    padding: 6px 12px; border-radius: 999px; font-size: 11.5px; font-weight: 500;
+    color: rgba(255,255,255,0.88); background: rgba(8, 11, 18, 0.72);
+    border: 1px solid rgba(255,255,255,0.14); backdrop-filter: blur(12px);
+    opacity: 0; transform: translateY(4px); transition: opacity .25s ease, transform .25s ease;
+    pointer-events: none;
+  }
+  .showcase-screen:hover .sc-zoom-hint { opacity: 1; transform: translateY(0); }
+
+  /* Full-Resolution 1080p Lightbox */
+  .lightbox {
+    position: fixed; inset: 0; z-index: 250;
+    display: flex; align-items: center; justify-content: center; padding: 28px;
+    background: rgba(0, 0, 0, 0.88);
+    backdrop-filter: blur(22px) saturate(140%);
+    opacity: 0; pointer-events: none; transition: opacity .28s ease;
+  }
+  .lightbox.open { opacity: 1; pointer-events: auto; }
+  .lightbox-frame {
+    position: relative; max-width: 1440px; width: 100%;
+    border-radius: 18px; overflow: hidden;
+    border: 1px solid rgba(255,255,255,0.18);
+    box-shadow: 0 40px 120px rgba(0,0,0,0.95);
+    transform: scale(0.96); transition: transform .3s cubic-bezier(.22,1,.36,1);
+  }
+  .lightbox.open .lightbox-frame { transform: scale(1); }
+  .lightbox-frame img { width: 100%; height: auto; display: block; }
+  .lightbox-close {
+    position: absolute; top: 14px; right: 14px; width: 38px; height: 38px;
+    border-radius: 50%; border: 1px solid rgba(255,255,255,0.22);
+    background: rgba(8, 11, 18, 0.82); color: #FFF; font-size: 18px; cursor: pointer;
+    display: grid; place-items: center; transition: background .2s ease;
+  }
+  .lightbox-close:hover { background: rgba(255,255,255,0.18); }
+
+  /* Live Telemetry Status Pill in Hero */
+  .live-telemetry-bar {
+    margin: 22px auto 0; display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center;
+    padding: 7px 16px; border-radius: 999px;
+    background: rgba(16, 20, 28, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    font-size: 12px; color: rgba(245, 245, 247, 0.82);
+  }
+  .live-telemetry-bar b { color: #FFFFFF; font-weight: 600; }
+  .live-sep { color: rgba(255,255,255,0.22); }
+
+  /* =========================================================================
+     ACT 3B: INTERACTIVE "STANDARD AH vs GOBLIN BROKER" DEMO (AIRPODS TOGGLE)
+     ========================================================================= */
+  .compare-sec { padding: 110px 0; position: relative; }
+  .compare-head { text-align: center; max-width: 720px; margin: 0 auto 38px; }
+  .compare-head h2 { font-size: clamp(32px, 4.4vw, 54px); font-weight: 700; letter-spacing: -0.04em; line-height: 1.06; }
+  .compare-head p { margin-top: 12px; font-size: 17.5px; color: var(--muted); line-height: 1.48; }
+
+  .compare-controls {
+    display: flex; align-items: center; justify-content: center; gap: 14px; flex-wrap: wrap;
+    margin-bottom: 28px;
+  }
+  .seg-toggle {
+    display: inline-flex; padding: 4px; border-radius: 999px;
+    background: #0F1219; border: 1px solid rgba(255,255,255,0.12);
+  }
+  .seg-btn {
+    padding: 10px 20px; border-radius: 999px; border: none; cursor: pointer;
+    background: transparent; color: var(--muted); font-family: inherit;
+    font-size: 13.5px; font-weight: 600; transition: all .25s ease;
+  }
+  .seg-btn.active {
+    background: #FFFFFF; color: #000000;
+    box-shadow: 0 4px 16px rgba(255,255,255,0.18);
+  }
+  .seg-btn.active.gb-mode {
+    background: linear-gradient(135deg, #38BDF8, #34D399); color: #041017;
+    box-shadow: 0 6px 22px rgba(56, 189, 248, 0.28);
+  }
+  .scen-pills { display: inline-flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  .scen-pill {
+    padding: 8px 14px; border-radius: 999px; cursor: pointer; font-family: inherit;
+    font-size: 12.5px; font-weight: 600; color: var(--muted);
+    background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.10);
+    transition: all .2s ease;
+  }
+  .scen-pill:hover { color: #FFF; border-color: rgba(255,255,255,0.22); }
+  .scen-pill.active { color: #FFF; background: rgba(56,189,248,0.14); border-color: rgba(56,189,248,0.45); }
+
+  .compare-card {
+    max-width: 920px; margin: 0 auto; border-radius: 26px; padding: 34px 36px;
+    background: linear-gradient(160deg, rgba(20, 24, 34, 0.88), rgba(10, 12, 18, 0.96));
+    border: 1px solid rgba(255,255,255,0.12);
+    box-shadow: 0 36px 100px rgba(0,0,0,0.75);
+    transition: border-color .4s ease, box-shadow .4s ease;
+  }
+  .compare-card.verdict-danger { border-color: rgba(244, 63, 94, 0.45); box-shadow: 0 36px 100px rgba(244,63,94,0.10); }
+  .compare-card.verdict-win { border-color: rgba(52, 211, 153, 0.48); box-shadow: 0 36px 100px rgba(52,211,153,0.12); }
+
+  .cmp-top {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; flex-wrap: wrap;
+    padding-bottom: 22px; border-bottom: 1px solid rgba(255,255,255,0.08);
+  }
+  .cmp-item-name { font-size: 24px; font-weight: 700; letter-spacing: -0.025em; }
+  .cmp-item-sub { font-size: 13.5px; color: var(--muted); margin-top: 4px; }
+  .cmp-verdict {
+    padding: 8px 16px; border-radius: 999px; font-size: 13px; font-weight: 700;
+    letter-spacing: 0.02em; white-space: nowrap;
+  }
+  .cmp-metrics {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin: 24px 0;
+  }
+  .cmp-m {
+    padding: 16px; border-radius: 16px;
+    background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07);
+  }
+  .cmp-m-k { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .cmp-m-v { font-size: 22px; font-weight: 700; margin-top: 6px; letter-spacing: -0.02em; }
+  .cmp-quote {
+    padding: 16px 20px; border-radius: 16px; font-size: 15px; line-height: 1.5;
+    background: rgba(255,255,255,0.035); border-left: 3px solid var(--cyan);
+    color: rgba(245,245,247,0.92);
+  }
+
+  /* =========================================================================
+     ACT 4B: 3-STEP ONBOARDING FLOW ("60 SECONDS TO FIRST SNIPE")
+     ========================================================================= */
+  .onboard-sec { padding: 90px 0 110px; }
+  .onboard-head { text-align: center; max-width: 700px; margin: 0 auto 48px; }
+  .onboard-head h2 { font-size: clamp(32px, 4.4vw, 52px); font-weight: 700; letter-spacing: -0.04em; line-height: 1.08; }
+  .onboard-head p { margin-top: 12px; font-size: 17.5px; color: var(--muted); }
+
+  .onboard-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; position: relative;
+  }
+  .ob-step {
+    position: relative; border-radius: 24px; padding: 30px 26px;
+    background: linear-gradient(180deg, rgba(18, 22, 31, 0.85), rgba(11, 13, 19, 0.94));
+    border: 1px solid var(--border);
+    transition: border-color .25s ease, transform .25s ease;
+  }
+  .ob-step:hover { border-color: rgba(56,189,248,0.38); transform: translateY(-3px); }
+  .ob-num {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 38px; height: 38px; border-radius: 12px; margin-bottom: 18px;
+    font-size: 14px; font-weight: 700; color: var(--cyan);
+    background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.28);
+  }
+  .ob-title { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 10px; }
+  .ob-desc { font-size: 14.5px; line-height: 1.55; color: var(--muted); }
+  .ob-chip {
+    display: inline-block; margin-top: 16px; padding: 5px 11px; border-radius: 8px;
+    font-size: 12px; color: #E2E8F0;
+    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.10);
   }
   .sc-layer {
     position: absolute; inset: 0; width: 100%; height: 100%;
@@ -356,6 +519,12 @@
     min-height: 250px; position: relative; overflow: hidden;
     transition: border-color .25s ease, transform .25s ease;
   }
+  .bento-card::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
+    background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 50%), rgba(255,255,255,0.09), transparent 55%);
+    opacity: 0; transition: opacity .3s ease;
+  }
+  .bento-card:hover::after { opacity: 1; }
   .bento-card:hover { border-color: var(--border-strong); transform: translateY(-2px); }
   .span-7 { grid-column: span 7; }
   .span-5 { grid-column: span 5; }
@@ -394,6 +563,9 @@
     .span-7, .span-5, .span-4 { grid-column: span 12; }
     .statement-grid { grid-template-columns: 1fr; gap: 32px; }
     .showcase-tabs { grid-template-columns: repeat(2, 1fr); }
+    .cmp-metrics { grid-template-columns: repeat(2, 1fr); }
+    .onboard-grid { grid-template-columns: 1fr; }
+    .compare-card { padding: 24px 20px; }
     .nav-links { display: none; }
   }
 </style>
@@ -411,7 +583,9 @@
       <nav class="nav-links">
         <a href="#statement">Философия</a>
         <a href="#showcase">Терминал</a>
+        <a href="#compare">Сравнение</a>
         <a href="#bento">Цифры</a>
+        <a href="#onboarding">Старт</a>
       </nav>
       <a class="pill-cta" href="https://dremesnik.github.io/wow-auction-scanner/" target="_blank" rel="noopener">Открыть терминал</a>
     </div>
@@ -430,6 +604,17 @@
       <div class="hero-actions">
         <a class="btn-apple btn-apple-primary" href="https://dremesnik.github.io/wow-auction-scanner/" target="_blank" rel="noopener">Открыть живой терминал</a>
         <a class="btn-apple btn-apple-ghost" href="https://github.com/DRemesnik/wow-auction-scanner/releases/latest" target="_blank" rel="noopener">Скачать ForeverSniper v3.2.0</a>
+      </div>
+
+      <div class="live-telemetry-bar mono" id="livePulsePill">
+        <span class="kicker-dot"></span>
+        <span>EU Орда · House 113</span>
+        <span class="live-sep">|</span>
+        <span id="livePulseItems"><b>378</b> LIVE-позиций</span>
+        <span class="live-sep">|</span>
+        <span id="livePulsePeak">пик <b>213.5 шт/м</b></span>
+        <span class="live-sep">|</span>
+        <span id="livePulseTime">обновляется каждый час</span>
       </div>
 
       <div class="hero-stage-3d">
@@ -513,6 +698,7 @@
               <span class="sc-badge-dot" id="scBadgeDot"></span>
               <span class="mono" id="scBadgeText">Макро-индекс · 8 секторов</span>
             </div>
+            <div class="sc-zoom-hint">🔍 Клик — увеличить в 1080p</div>
           </div>
         </div>
 
@@ -542,6 +728,60 @@
     </div>
   </section>
 
+  <!-- ACT 3B: INTERACTIVE COMPARISON TOGGLE (STANDARD AH vs GOBLIN BROKER) -->
+  <section class="compare-sec" id="compare">
+    <div class="wrap">
+      <div class="compare-head">
+        <h2>Обычный взгляд.<br />Против квантового фильтра.</h2>
+        <p>Переключи режим и посмотри, как Goblin Broker отличает реальный снайп от ловушки на одном и том же лоте.</p>
+      </div>
+
+      <div class="compare-controls">
+        <div class="seg-toggle" role="tablist" aria-label="Режим анализа">
+          <button class="seg-btn" id="modeStdBtn" data-mode="std">Обычный игрок</button>
+          <button class="seg-btn active gb-mode" id="modeGbBtn" data-mode="gb">Goblin Broker v3.3</button>
+        </div>
+        <div class="scen-pills">
+          <button class="scen-pill active" data-scen="trap">Слиток легионита (−26%)</button>
+          <button class="scen-pill" data-scen="snipe">Луноткань (−18%)</button>
+        </div>
+      </div>
+
+      <div class="compare-card verdict-danger" id="compareCard">
+        <div class="cmp-top">
+          <div>
+            <div class="cmp-item-name" id="cmpName">Слиток легионита · #251290</div>
+            <div class="cmp-item-sub" id="cmpSub">Лот на аукционе: −26% от вчерашней медианы · 14 штук в стакане</div>
+          </div>
+          <div class="cmp-verdict mono" id="cmpVerdict">⚠ ПАДАЮЩИЙ НОЖ · ПРОПУСТИТЬ</div>
+        </div>
+
+        <div class="cmp-metrics" id="cmpMetrics">
+          <div class="cmp-m">
+            <div class="cmp-m-k" id="cmpK0">СКОРОСТЬ (VDRAIN)</div>
+            <div class="cmp-m-v mono" id="cmpV0">0.4 шт/м</div>
+          </div>
+          <div class="cmp-m">
+            <div class="cmp-m-k" id="cmpK1">СТЕНА +5%</div>
+            <div class="cmp-m-v mono" id="cmpV1">48 лотов</div>
+          </div>
+          <div class="cmp-m">
+            <div class="cmp-m-k" id="cmpK2">ВРЕМЯ СБЫТА (TTS)</div>
+            <div class="cmp-m-v mono" id="cmpV2">&gt; 18 часов</div>
+          </div>
+          <div class="cmp-m">
+            <div class="cmp-m-k" id="cmpK3">ОЖИДАЕМЫЙ ИТОГ</div>
+            <div class="cmp-m-v mono" id="cmpV3">−420 з заморозка</div>
+          </div>
+        </div>
+
+        <div class="cmp-quote" id="cmpQuote">
+          Тренд 7д летит вниз (−19%), стена продавцов на +5% забита, а выкуп почти стоит. Обычный игрок застревает в неликвиде — Goblin Broker помечает лот «⚠ Нож» и бережёт ваш капитал.
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- ACT 4: APPLE TITANIUM BENTO GRID -->
   <section class="bento-sec" id="bento">
     <div class="wrap">
@@ -553,28 +793,59 @@
       <div class="bento-grid">
         <div class="bento-card span-7 bento-glow-c bento-reveal">
           <div class="bento-lbl">ForeverSniper v3.2.0 · Внутриигровой радар</div>
-          <div class="bento-big mono" style="color:var(--cyan);">120ms</div>
+          <div class="bento-big mono" style="color:var(--cyan);" data-count="120" data-suffix="ms">120ms</div>
           <div class="bento-sub">Средний Scan RTT в игре и <b>12ms</b> реакция интерфейса. Замеряет реальный выкуп <code>vDrain</code>, стены +5%/+15% и WinRate в гонке.</div>
         </div>
         <div class="bento-card span-5 bento-glow-e bento-reveal">
           <div class="bento-lbl">Реальный оборот · Пик на EU Орде</div>
-          <div class="bento-big mono" style="color:var(--emerald);">213.5 <span style="font-size:24px;">шт/м</span></div>
+          <div class="bento-big mono" id="bentoPeakVal" style="color:var(--emerald);" data-count="213.5" data-decimals="1" data-suffix=" шт/м">213.5 шт/м</div>
           <div class="bento-sub">Отделяет мгновенный сбыт (<code>⚡ ~12м</code>) от мёртвых лотов, которые висят сутками.</div>
         </div>
         <div class="bento-card span-4 bento-glow-v bento-reveal">
           <div class="bento-lbl">Экспоненциальное сжатие базы</div>
-          <div class="bento-big mono" style="color:var(--violet);">8.4×</div>
+          <div class="bento-big mono" style="color:var(--violet);" data-count="8.4" data-decimals="1" data-suffix="×">8.4×</div>
           <div class="bento-sub"><b>90 дней</b> истории (`1ч→4ч→6ч→1д`) в компактных <b>11.9 МБ</b>.</div>
         </div>
         <div class="bento-card span-4 bento-glow-a bento-reveal">
           <div class="bento-lbl">Арбитраж Крафт → Распыл (DE)</div>
-          <div class="bento-big mono" style="color:var(--amber);">+39.4%</div>
+          <div class="bento-big mono" style="color:var(--amber);" data-count="39.4" data-decimals="1" data-prefix="+" data-suffix="%">+39.4%</div>
           <div class="bento-sub">Точные таблицы распыла Classic WoW по живым P25 ценам пыли и осколков.</div>
         </div>
         <div class="bento-card span-4 bento-reveal">
           <div class="bento-lbl">Полная безопасность аккаунта</div>
-          <div class="bento-big mono" style="color:#FFFFFF;">0%</div>
+          <div class="bento-big mono" style="color:#FFFFFF;" data-count="0" data-suffix="%">0%</div>
           <div class="bento-sub">Ноль автоматизации. 100% соответствие Blizzard EULA и ToS.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ACT 4B: 3-STEP ONBOARDING FLOW -->
+  <section class="onboard-sec" id="onboarding">
+    <div class="wrap">
+      <div class="onboard-head">
+        <h2>От открытия до первой сделки.<br />За 60 секунд.</h2>
+        <p>Веб-терминал и внутриигровой аддон работают как единая система — без ручной настройки таблиц.</p>
+      </div>
+
+      <div class="onboard-grid">
+        <div class="ob-step ob-reveal">
+          <div class="ob-num mono">01</div>
+          <div class="ob-title">Открой «Снайп-Центр»</div>
+          <div class="ob-desc">Выбери готовую тактику — <b>🔥 LIVE-Просадки</b>, <b>⚡ Микро-Флип</b> или <b>📉 Дно 7д</b>. Лоты уже отсортированы по живому обороту и очищены от падающих ножей.</div>
+          <span class="ob-chip mono">Браузер · 0 регистраций</span>
+        </div>
+        <div class="ob-step ob-reveal">
+          <div class="ob-num mono">02</div>
+          <div class="ob-title">Нажми «⚡ Топ-20 Watchlist»</div>
+          <div class="ob-desc">Один клик копирует откалиброванные лимиты выкупа (<code>smart_cap</code>) сразу на 20 самых ликвидных позиций с максимальным <b>EV (з/ч)</b>.</div>
+          <span class="ob-chip mono">1-клик экспорт лимитов</span>
+        </div>
+        <div class="ob-step ob-reveal">
+          <div class="ob-num mono">03</div>
+          <div class="ob-title">Вставь в <code>/fs</code> в игре</div>
+          <div class="ob-desc">Открой <b>ForeverSniper v3.2.0</b> у аукциониста — радар со скоростью <code>120ms</code> сам подсветит просадку ниже лимита и покажет реальный сбыт.</div>
+          <span class="ob-chip mono">0% Ban Risk · 100% ToS</span>
         </div>
       </div>
     </div>
@@ -589,6 +860,17 @@
         <a class="btn-apple btn-apple-primary" href="https://dremesnik.github.io/wow-auction-scanner/" target="_blank" rel="noopener">Открыть живой терминал</a>
         <a class="btn-apple btn-apple-ghost" href="https://github.com/DRemesnik/wow-auction-scanner/releases/latest" target="_blank" rel="noopener">Скачать ForeverSniper v3.2.0</a>
       </div>
+
+      <div class="live-telemetry-bar mono" id="livePulsePill">
+        <span class="kicker-dot"></span>
+        <span>EU Орда · House 113</span>
+        <span class="live-sep">|</span>
+        <span id="livePulseItems"><b>378</b> LIVE-позиций</span>
+        <span class="live-sep">|</span>
+        <span id="livePulsePeak">пик <b>213.5 шт/м</b></span>
+        <span class="live-sep">|</span>
+        <span id="livePulseTime">обновляется каждый час</span>
+      </div>
     </div>
   </section>
 </main>
@@ -596,6 +878,13 @@
 <footer>
   Goblin Broker: Forever · Неофициальный некоммерческий фан-проект на базе Blizzard Game Data API. World of Warcraft and Blizzard Entertainment are trademarks of Blizzard Entertainment, Inc.
 </footer>
+
+<div class="lightbox" id="scLightbox" role="dialog" aria-modal="true" aria-label="Увеличенный скриншот терминала">
+  <div class="lightbox-frame">
+    <button class="lightbox-close" id="scLightboxClose" aria-label="Закрыть">✕</button>
+    <img id="scLightboxImg" src="assets/ui_overview.png" alt="Goblin Broker 1080p" />
+  </div>
+</div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.15.1/gsap.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.15.1/ScrollTrigger.min.js"></script>
@@ -1020,10 +1309,225 @@ scTabs.forEach(tb => {
   });
 });
 
-// Act 4: Bento Grid Stagger Reveal
+// Act 3b: Interactive "Standard AH vs Goblin Broker" Toggle
+const cmpData = {
+  trap: {
+    name: 'Слиток легионита · #251290',
+    sub: 'Лот на аукционе: −26% от вчерашней медианы · 14 штук в стакане',
+    std: {
+      cls: '',
+      verdict: '🟢 ВЫГЛЯДИТ КАК СКИДКА −26%',
+      vStyle: 'background:rgba(52,211,153,0.14);color:#34D399;border:1px solid rgba(52,211,153,0.35);',
+      metrics: [
+        ['МИН. ЦЕНА АХ', '−26% от вчера', '#34D399'],
+        ['СКОРОСТЬ СБЫТА', 'Неизвестно', '#86868B'],
+        ['СТЕНА ПРОДАВЦОВ', 'Не видна', '#86868B'],
+        ['РЕШЕНИЕ ИГРОКА', 'Скупить всё', '#F59E0B']
+      ],
+      quote: '«Ого, на 26% дешевле вчерашней цены! Надо срочно забирать всю партию и перевыставлять дороже!»',
+      qBorder: '#86868B'
+    },
+    gb: {
+      cls: 'verdict-danger',
+      verdict: '⚠ ПАДАЮЩИЙ НОЖ · ПРОПУСТИТЬ',
+      vStyle: 'background:rgba(244,63,94,0.16);color:#FB7185;border:1px solid rgba(244,63,94,0.42);',
+      metrics: [
+        ['СКОРОСТЬ (VDRAIN)', '0.4 шт/м', '#FB7185'],
+        ['СТЕНА +5%', '48 лотов', '#F59E0B'],
+        ['ВРЕМЯ СБЫТА (TTS)', '> 18 часов', '#FB7185'],
+        ['ОЖИДАЕМЫЙ ИТОГ', '−420 з заморозка', '#FB7185']
+      ],
+      quote: 'Тренд 7д летит вниз (−19%), стена продавцов на +5% забита, а выкуп почти стоит. Обычный игрок застревает в неликвиде — Goblin Broker помечает лот «⚠ Нож» и бережёт ваш капитал.',
+      qBorder: '#FB7185'
+    }
+  },
+  snipe: {
+    name: 'Луноткань · #14342',
+    sub: 'Лот на аукционе: −18% от медианы P50 · быстрый спрос под рейд-день',
+    std: {
+      cls: '',
+      verdict: '⚪ «СКИДКА МАЛОВАТА — ПРОЙДУ МИМО»',
+      vStyle: 'background:rgba(255,255,255,0.07);color:#CBD5E1;border:1px solid rgba(255,255,255,0.16);',
+      metrics: [
+        ['МИН. ЦЕНА АХ', '−18% от медианы', '#CBD5E1'],
+        ['СКОРОСТЬ СБЫТА', 'Неизвестно', '#86868B'],
+        ['КОНКУРЕНЦИЯ', 'Неизвестно', '#86868B'],
+        ['РЕШЕНИЕ ИГРОКА', 'Пропустить', '#86868B']
+      ],
+      quote: '«Минус 18% — минус 5% комиссия АХ, да вдруг не купят... Не буду рисковать, поищу что-нибудь со скидкой 50%.»',
+      qBorder: '#86868B'
+    },
+    gb: {
+      cls: 'verdict-win',
+      verdict: '🔥 LIVE-СНАЙП · EV +148 з/ч',
+      vStyle: 'background:rgba(52,211,153,0.16);color:#34D399;border:1px solid rgba(52,211,153,0.45);',
+      metrics: [
+        ['СКОРОСТЬ (VDRAIN)', '14.2 шт/м', '#34D399'],
+        ['СБЫТ (TTS)', '⚡ ~14 мин', '#38BDF8'],
+        ['ЧИСТЫМИ (−5% АХ)', '+11.4 з/шт', '#34D399'],
+        ['ЛИМИТ SNIPER', '≤ 63.3 з', '#F59E0B']
+      ],
+      quote: 'Высокий реальный выкуп и тонкая стена на +5% — партия уходит за ~14 минут. Система рассчитывает точный smart_cap и отправляет позицию в Топ-20 Watchlist в один клик.',
+      qBorder: '#34D399'
+    }
+  }
+};
+
+let cmpMode = 'gb';
+let cmpScen = 'trap';
+
+function renderCompare(animate) {
+  const s = cmpData[cmpScen];
+  const view = s[cmpMode];
+  const card = document.getElementById('compareCard');
+  if (!card) return;
+  card.className = 'compare-card' + (view.cls ? ' ' + view.cls : '');
+  document.getElementById('cmpName').textContent = s.name;
+  document.getElementById('cmpSub').textContent = s.sub;
+  const vEl = document.getElementById('cmpVerdict');
+  vEl.textContent = view.verdict;
+  vEl.setAttribute('style', view.vStyle);
+  view.metrics.forEach((m, i) => {
+    const kEl = document.getElementById('cmpK' + i);
+    const valEl = document.getElementById('cmpV' + i);
+    if (kEl) kEl.textContent = m[0];
+    if (valEl) { valEl.textContent = m[1]; valEl.style.color = m[2]; }
+  });
+  const qEl = document.getElementById('cmpQuote');
+  qEl.textContent = view.quote;
+  qEl.style.borderLeftColor = view.qBorder;
+
+  if (animate) {
+    gsap.fromTo('#cmpMetrics .cmp-m, #cmpQuote, #cmpVerdict',
+      { y: 8, opacity: 0.25 },
+      { y: 0, opacity: 1, duration: 0.36, stagger: 0.03, ease: 'power3.out', overwrite: true }
+    );
+  }
+}
+
+document.querySelectorAll('.seg-btn[data-mode]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    cmpMode = btn.dataset.mode;
+    document.querySelectorAll('.seg-btn[data-mode]').forEach(b => {
+      b.classList.toggle('active', b.dataset.mode === cmpMode);
+      b.classList.toggle('gb-mode', b.dataset.mode === 'gb' && cmpMode === 'gb');
+    });
+    renderCompare(true);
+  });
+});
+document.querySelectorAll('.scen-pill[data-scen]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    cmpScen = btn.dataset.scen;
+    document.querySelectorAll('.scen-pill[data-scen]').forEach(b => b.classList.toggle('active', b.dataset.scen === cmpScen));
+    renderCompare(true);
+  });
+});
+renderCompare(false);
+
+// Showcase 1080p Lightbox Zoom
+const lb = document.getElementById('scLightbox');
+const lbImg = document.getElementById('scLightboxImg');
+const lbClose = document.getElementById('scLightboxClose');
+const scScreen = document.querySelector('.showcase-screen');
+const scImgPaths = ['assets/ui_overview.png', 'assets/ui_map.png', 'assets/ui_sniper.png', 'assets/ui_prof.png'];
+
+function closeLightbox() {
+  if (lb) lb.classList.remove('open');
+}
+if (scScreen && lb && lbImg) {
+  scScreen.addEventListener('click', () => {
+    const idx = Math.max(0, Math.min(3, currentScIdx < 0 ? 0 : currentScIdx));
+    lbImg.src = scImgPaths[idx];
+    lb.classList.add('open');
+  });
+  lb.addEventListener('click', e => { if (e.target === lb) closeLightbox(); });
+  if (lbClose) lbClose.addEventListener('click', closeLightbox);
+  window.addEventListener('keydown', e => { if (e.key === 'Escape') closeLightbox(); });
+}
+
+// Live Telemetry Hook (fetches real server pulse from gh-pages or Worker with silent fallback)
+(async function hydrateLiveTelemetry() {
+  const urls = [
+    '../live_telemetry.json',
+    'https://goblin-broker-telemetry.d-remesnik-au.workers.dev/live_telemetry.json'
+  ];
+  for (const url of urls) {
+    try {
+      const resp = await fetch(url, { cache: 'no-store' });
+      if (!resp.ok) continue;
+      const data = await resp.json();
+      const itemsObj = data.items || data.telemetry || {};
+      const entries = Object.values(itemsObj);
+      if (!entries.length) continue;
+
+      const count = entries.length;
+      let maxDrain = 0;
+      for (const it of entries) {
+        const vd = Number(it.vDrain || it.v_drain || it.drain_per_min || 0);
+        if (vd >= 1 && vd <= 450 && vd > maxDrain) maxDrain = vd;
+      }
+      const ts = Number(data.updated_at || data.ts || data.timestamp || 0);
+      const minsAgo = ts > 1e9 ? Math.max(1, Math.round((Date.now() / 1000 - ts) / 60)) : null;
+
+      const elItems = document.getElementById('livePulseItems');
+      const elPeak = document.getElementById('livePulsePeak');
+      const elTime = document.getElementById('livePulseTime');
+      if (elItems) elItems.innerHTML = `<b>${count}</b> LIVE-позиций`;
+      if (elPeak && maxDrain >= 1) elPeak.innerHTML = `пик <b>${maxDrain.toFixed(1)} шт/м</b>`;
+      if (elTime && minsAgo !== null) {
+        elTime.textContent = minsAgo < 60
+          ? `скан ${minsAgo} мин назад`
+          : `скан ${Math.round(minsAgo / 60)} ч назад`;
+      }
+      if (maxDrain > 213.5) {
+        const bp = document.getElementById('bentoPeakVal');
+        if (bp) {
+          bp.dataset.count = maxDrain.toFixed(1);
+          bp.textContent = maxDrain.toFixed(1) + ' шт/м';
+        }
+      }
+      break;
+    } catch (_) { /* silent fallback to verified defaults */ }
+  }
+})();
+
+// Cursor-Tracking Specular Glow on Bento Cards
+document.querySelectorAll('.bento-card').forEach(card => {
+  card.addEventListener('pointermove', e => {
+    const r = card.getBoundingClientRect();
+    card.style.setProperty('--mx', (e.clientX - r.left) + 'px');
+    card.style.setProperty('--my', (e.clientY - r.top) + 'px');
+  });
+});
+
+// Act 4: Bento Grid Stagger Reveal + Smooth Count-Up Numbers
 gsap.from('.bento-reveal', {
   y: 36, opacity: 0, duration: 0.75, stagger: 0.1, ease: 'power3.out',
-  scrollTrigger: { trigger: '#bento', start: 'top 76%' }
+  scrollTrigger: {
+    trigger: '#bento',
+    start: 'top 76%',
+    once: true,
+    onEnter: () => {
+      document.querySelectorAll('.bento-big[data-count]').forEach(el => {
+        const target = parseFloat(el.dataset.count || '0');
+        const dec = parseInt(el.dataset.decimals || '0', 10);
+        const prefix = el.dataset.prefix || '';
+        const suffix = el.dataset.suffix || '';
+        if (target === 0) return;
+        const obj = { val: 0 };
+        gsap.to(obj, {
+          val: target, duration: 1.25, ease: 'power3.out',
+          onUpdate: () => { el.textContent = prefix + obj.val.toFixed(dec) + suffix; }
+        });
+      });
+    }
+  }
+});
+
+// Act 4b: Onboarding Steps Reveal
+gsap.from('.ob-reveal', {
+  y: 32, opacity: 0, duration: 0.7, stagger: 0.12, ease: 'power3.out',
+  scrollTrigger: { trigger: '#onboarding', start: 'top 78%', once: true }
 });
 </script>
 </body>
