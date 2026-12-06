@@ -81,6 +81,11 @@ jobs:
           if [ -f data/live_telemetry.json ]; then
             cp data/live_telemetry.json _pages/live_telemetry.json
           fi
+          rm -rf _pages/promo
+          if [ -d landing ]; then
+            mkdir -p _pages/promo
+            cp -r landing/. _pages/promo/
+          fi
           ls -lh _pages/index.html _pages/ah_tracker.sqlite.gz
           cd _pages
           git config user.name "github-actions[bot]"
@@ -89,5 +94,6 @@ jobs:
           git rm -rf --cached . >/dev/null 2>&1 || true
           git add index.html ah_tracker.sqlite.gz
           if [ -f live_telemetry.json ]; then git add live_telemetry.json; fi
+          if [ -d promo ]; then git add promo; fi
           git commit -m "chore: update AH snapshot $(date -u +'%Y-%m-%d %H:%M UTC')"
           git push --force origin HEAD:gh-pages
