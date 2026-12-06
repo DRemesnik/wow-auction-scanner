@@ -151,13 +151,14 @@ export default {
         return jsonResp({ error: "Invalid schema" }, 400);
       }
 
-      let existing = { items: {}, salesByName: {} };
+      let existing = { items: {}, salesByName: {}, dailyWrHistory: [] };
       try {
         const prevText = await env.TELEMETRY_KV.get("live_telemetry_v2");
         if (prevText) {
           const parsed = JSON.parse(prevText);
           if (parsed && parsed.items && typeof parsed.items === "object") existing.items = parsed.items;
           if (parsed && parsed.salesByName && typeof parsed.salesByName === "object") existing.salesByName = parsed.salesByName;
+          if (parsed && Array.isArray(parsed.dailyWrHistory)) existing.dailyWrHistory = parsed.dailyWrHistory;
         }
       } catch {}
 
@@ -216,6 +217,35 @@ export default {
         }
       }
 
+      // Aggregate day-to-day Community Win Rate across all contributors (rolling 14 days)
+      const todayKey = new Date(nowSec * 1000).toISOString().slice(0, 10);
+      let incWrSum = 0, incWrCnt = 0, incDips = 0, incAtt = 0;
+      for (const rec of Object.values(incoming.items)) {
+        if (rec && typeof rec.winRate === "number" && Number.isFinite(rec.winRate) && rec.winRate >= 0 && rec.winRate <= 100 && Number(rec.attempts || 0) > 0) {
+          incWrSum += rec.winRate;
+          incWrCnt += 1;
+          incDips += Number(rec.dips || rec.dipCount || 0);
+          incAtt += Number(rec.attempts || 0);
+        }
+      }
+      if (incWrCnt > 0) {
+        const batchAvg = incWrSum / incWrCnt;
+        let dayRec = existing.dailyWrHistory.find(d => d && d.date === todayKey);
+        if (!dayRec) {
+          dayRec = { date: todayKey, wrSum: 0, reports: 0, avgWr: 0, dips: 0, attempts: 0 };
+          existing.dailyWrHistory.push(dayRec);
+        }
+        dayRec.wrSum = Number(dayRec.wrSum || 0) + batchAvg;
+        dayRec.reports = Number(dayRec.reports || 0) + 1;
+        dayRec.avgWr = Math.round((dayRec.wrSum / dayRec.reports) * 10) / 10;
+        dayRec.dips = Math.max(Number(dayRec.dips || 0), incDips);
+        dayRec.attempts = Math.max(Number(dayRec.attempts || 0), incAtt);
+        existing.dailyWrHistory.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+        if (existing.dailyWrHistory.length > 14) {
+          existing.dailyWrHistory = existing.dailyWrHistory.slice(-14);
+        }
+      }
+
       const merged = {
         version: 2,
         source: "ForeverSniper",
@@ -229,6 +259,7 @@ export default {
           newest_sec: newestAge === null ? -1 : newestAge,
           oldest_sec: oldestAge === null ? -1 : oldestAge
         },
+        dailyWrHistory: existing.dailyWrHistory,
         items: existing.items,
         salesByName: existing.salesByName
       };

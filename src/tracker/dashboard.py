@@ -2575,7 +2575,7 @@ def render_dashboard_html(data: dict) -> str:
               <span class="badge sig-craft" id="liveSourceBadge">ОЖИДАНИЕ ДАННЫХ</span>
             </div>
             <div class="meta" id="liveHeroSub" style="margin-top:4px;">
-              Прямые замеры из игры (не из часового Blizzard API): живой 1-й лот p1/q1, опорный пол p2, стены +5%/+10%/+15%, цена ресета, реальный выкуп vDrain/ч, просадки снайпера и продажи с почты.
+              Общая рыночная телеметрия из игры (объединённые анонимные сканы сообщества): живой 1-й лот p1/q1, опорный пол p2, стены +5%/+10%/+15%, цена ресета, реальный выкуп vDrain/ч и общий тренд Win Rate.
             </div>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
@@ -2595,7 +2595,7 @@ def render_dashboard_html(data: dict) -> str:
           <div class="card"><div class="card-label">Живой оборот ниш</div><div class="card-val pos" id="lkTurnover">—</div><div class="card-sub" id="lkTurnoverSub">По реальному выкупу vDrain/ч</div></div>
           <div class="card"><div class="card-label">Спреды и дискаунт</div><div class="card-val" id="lkSpreads" style="color:#38BDF8;">0</div><div class="card-sub" id="lkSpreadsSub">p1 ниже пола p2 или часового API</div></div>
           <div class="card"><div class="card-label">Снайпер и просадки</div><div class="card-val" id="lkDips" style="color:var(--warn);">0</div><div class="card-sub" id="lkDipsSub">Зафиксировано просадок цены</div></div>
-          <div class="card"><div class="card-label">Почта и LIVE-крафт</div><div class="card-val" id="lkSalesCraft" style="color:#C084FC;">—</div><div class="card-sub" id="lkSalesCraftSub">Подтв. сделки / топ LIVE-маржа</div></div>
+          <div class="card"><div class="card-label">LIVE-крафт сигналы</div><div class="card-val" id="lkSalesCraft" style="color:#C084FC;">—</div><div class="card-sub" id="lkSalesCraftSub">Топ маржа по живым ценам АХ</div></div>
         </div>
 
         <div class="live-bento-3">
@@ -2615,8 +2615,8 @@ def render_dashboard_html(data: dict) -> str:
           </div>
           <div class="card">
             <div class="section-head" style="margin-bottom:8px;">
-              <span class="card-label" style="color:#FBBF24;">🎯 Снайпер-просадки и подтверждённая почта</span>
-              <span class="meta">Win Rate & сделки</span>
+              <span class="card-label" style="color:#FBBF24;">📈 Тренд Win Rate сообщества (день-к-дню)</span>
+              <span class="meta">Конкуренция на АХ</span>
             </div>
             <div id="liveTopSniperMailBox" class="live-mini-list"><div class="meta">Нет данных</div></div>
           </div>
@@ -3471,7 +3471,7 @@ function drawDynamicsChart(item) {{
   hitRect?.addEventListener("mousemove", ev => {{
     const bbox = svg.getBoundingClientRect();
     if (!bbox.width) return;
-    const svgX = ((ev.clientX - bbox.left) / bbox.width) * 820;
+    const svgX = ((ev.clientX - bbox.left) / bbox.width) * vbW;
     const ratio = Math.max(0, Math.min(1, (svgX - OX) / Math.max(1, W)));
     const idx = plotSeries.length === 1 ? 0 : Math.round(ratio * (plotSeries.length - 1));
     const p = plotSeries[idx];
@@ -4132,13 +4132,9 @@ function renderLiveScanView() {{
   if (profLiveCrafts.length > 0) {{
     document.getElementById("lkSalesCraft").innerHTML = `+${{fmtCoinsHtml(profLiveCrafts[0].liveCraftProfit)}}`;
     document.getElementById("lkSalesCraftSub").textContent = `${{profLiveCrafts.length}} LIVE-крафтов в плюсе (${{profLiveCrafts[0].name_ru}})`;
-  }} else if (salesEntries.length > 0) {{
-    const dealsSum = salesEntries.reduce((a, [, s]) => a + (s.deals || 1), 0);
-    document.getElementById("lkSalesCraft").textContent = `${{dealsSum}} сд.`;
-    document.getElementById("lkSalesCraftSub").textContent = `Подтверждено почтой (${{salesEntries.length}} предм.)`;
   }} else {{
-    document.getElementById("lkSalesCraft").textContent = "—";
-    document.getElementById("lkSalesCraftSub").textContent = "Нет крафтов / сделок в пакете";
+    document.getElementById("lkSalesCraft").textContent = "0";
+    document.getElementById("lkSalesCraftSub").textContent = "Нет прибыльных LIVE-крафтов";
   }}
 
   // Populate 3 Bento Panels
@@ -4169,20 +4165,73 @@ function renderLiveScanView() {{
   }}).join("") : `<div class="meta">Все живые цены совпадают с опорным полом и часовым API</div>`;
 
   const snMailBox = document.getElementById("liveTopSniperMailBox");
-  const topSn = [...LIVE_ROWS].filter(r => r.dipsTotal > 0 || r.winRate !== null).sort((a, b) => (b.dipsTotal - a.dipsTotal) || ((b.sniperScore || 0) - (a.sniperScore || 0))).slice(0, 4);
-  const mailHtml = salesEntries.slice(0, 2).map(([nm, s]) => `
-    <div class="live-mini-item" style="border-color:rgba(192,132,252,0.32);">
-      <span><span style="color:#C4B5FD;">✉ ${{nm}}</span> <span class="meta">×${{s.qty}} (${{s.deals}} сд.)</span></span>
-      <span class="mono" style="color:#C4B5FD;">${{s.avgSellNet > 0 ? fmtCoinsHtml(s.avgSellNet) : '—'}}</span>
-    </div>
-  `).join("");
+  // Build day-to-day Community Win Rate trend (preferring Worker dailyWrHistory, falling back to UTC date grouping of LIVE_ROWS)
+  let wrDays = [];
+  if (livePayloadMeta && Array.isArray(livePayloadMeta.dailyWrHistory) && livePayloadMeta.dailyWrHistory.length > 0) {{
+    wrDays = livePayloadMeta.dailyWrHistory.slice(-7).map(d => ({{
+      label: String(d.date || "").slice(5).split("-").reverse().join("."),
+      avgWr: Math.round(Number(d.avgWr || 0)),
+      dips: Number(d.dips || 0),
+      reports: Number(d.reports || 1)
+    }}));
+  }} else {{
+    const byDay = new Map();
+    for (const r of LIVE_ROWS) {{
+      if (r.winRate === null || !(r.attempts > 0)) continue;
+      const tsSec = r.updatedAt || (livePayloadMeta && livePayloadMeta.updated_ts) || Math.floor(Date.now() / 1000);
+      const iso = new Date(tsSec * 1000).toISOString().slice(0, 10);
+      if (!byDay.has(iso)) byDay.set(iso, {{ wrSum: 0, cnt: 0, dips: 0 }});
+      const b = byDay.get(iso);
+      b.wrSum += Number(r.winRate);
+      b.cnt += 1;
+      b.dips += Number(r.dipsTotal || 0);
+    }}
+    wrDays = Array.from(byDay.entries()).sort((a, b) => a[0].localeCompare(b[0])).slice(-7).map(([iso, b]) => ({{
+      label: iso.slice(5).split("-").reverse().join("."),
+      avgWr: Math.round(b.wrSum / Math.max(1, b.cnt)),
+      dips: b.dips,
+      reports: b.cnt
+    }}));
+  }}
+
+  let wrTrendHtml = "";
+  if (wrDays.length > 0) {{
+    const lastD = wrDays[wrDays.length - 1];
+    const prevD = wrDays.length >= 2 ? wrDays[wrDays.length - 2] : null;
+    const dDelta = prevD ? (lastD.avgWr - prevD.avgWr) : null;
+    const dBadge = dDelta === null
+      ? `<span class="meta" style="font-size:10.5px;">накопление день-к-дню</span>`
+      : `<span class="mono" style="font-size:11px;color:${{dDelta >= 0 ? '#34D399' : '#FB7185'}};">${{dDelta >= 0 ? '▲ +' : '▼ '}}${{dDelta}}% к вчера</span>`;
+    const barsHtml = wrDays.map(d => {{
+      const h = Math.max(14, Math.min(100, d.avgWr));
+      const col = d.avgWr >= 65 ? '#34D399' : (d.avgWr >= 45 ? '#FBBF24' : '#FB7185');
+      return `<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0;" title="${{d.label}}: общий WR ${{d.avgWr}}% · просадок: ${{d.dips}}">` +
+        `<span class="mono" style="font-size:10px;color:${{col}};font-weight:700;">${{d.avgWr}}%</span>` +
+        `<div style="width:100%;max-width:34px;height:44px;background:rgba(255,255,255,0.05);border-radius:4px;display:flex;align-items:flex-end;overflow:hidden;">` +
+          `<div style="width:100%;height:${{h}}%;background:${{col}};opacity:0.85;border-radius:3px 3px 0 0;"></div>` +
+        `</div>` +
+        `<span class="mono" style="font-size:9.5px;color:var(--muted);">${{d.label}}</span>` +
+      `</div>`;
+    }}).join("");
+    wrTrendHtml = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <span style="font-size:12px;">Общий WR: <b class="mono" style="color:#FBBF24;">${{lastD.avgWr}}%</b></span>
+        ${{dBadge}}
+      </div>
+      <div style="display:flex;align-items:flex-end;gap:6px;padding:6px 4px 4px;border-radius:8px;background:rgba(7,10,17,0.65);border:1px solid var(--border);margin-bottom:6px;">
+        ${{barsHtml}}
+      </div>
+    `;
+  }}
+
+  const topSn = [...LIVE_ROWS].filter(r => r.dipsTotal > 0).sort((a, b) => b.dipsTotal - a.dipsTotal).slice(0, 2);
   const snHtml = topSn.map(r => `
     <div class="live-mini-item" data-live-pick="${{r.item_id}}">
-      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b>${{r.name_ru}}</b> <span class="meta">просадок: ${{r.dipsTotal}}</span></span>
-      <span class="mono" style="color:#FBBF24;">${{r.winRate !== null ? 'WR ' + r.winRate + '%' : (r.sniperScore ? 'Sniper ' + r.sniperScore : '—')}}</span>
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b>${{r.name_ru}}</b> <span class="meta">· просадок: ${{r.dipsTotal}}</span></span>
+      <span class="mono" style="color:#38BDF8;">${{r.sniperScore ? 'Score ' + r.sniperScore : 'LIVE'}}</span>
     </div>
   `).join("");
-  snMailBox.innerHTML = (snHtml + mailHtml) || `<div class="meta">Нет зафиксированных просадок и писем с продаж</div>`;
+  snMailBox.innerHTML = (wrTrendHtml + snHtml) || `<div class="meta">Ожидание общих данных сообщества по просадкам</div>`;
 
   document.querySelectorAll("[data-live-pick]").forEach(el => {{
     el.addEventListener("click", () => {{
@@ -4834,7 +4883,8 @@ function renderHeatmap() {{
     const capW = Math.max(12, rawSum * 0.28);
     const capped = topItems.map(x => ({{ ...x, weight: Math.min(x.weight, capW) }}));
     const secWeight = capped.reduce((s, x) => s + x.weight, 0);
-    sectors.push({{ name: secName, items: capped, weight: secWeight, totalCount: list.length }});
+    const secCapGold = list.reduce((s, x) => s + (((x.it.current_min || 0) * Math.max(0, x.it.avail || 0)) / 10000), 0);
+    sectors.push({{ name: secName, items: capped, weight: secWeight, totalCount: list.length, capGold: secCapGold }});
   }}
   sectors.sort((a, b) => b.weight - a.weight);
   const topSectors = sectors.slice(0, 12);
@@ -4883,11 +4933,20 @@ function renderHeatmap() {{
       return `<div class="hm-tile" data-hmid="${{it.item_id}}" style="left:${{tx.toFixed(1)}}px;top:${{ty.toFixed(1)}}px;width:${{tw.toFixed(1)}}px;height:${{th.toFixed(1)}}px;background:${{st.bg}};border:1px solid ${{st.brd}};">${{liveDot}}${{inner}}</div>`;
     }}).join("");
 
+    const fmtSecVol = (g) => g >= 1000000 ? `${{(g / 1000000).toFixed(2)}}M з`
+      : (g >= 10000 ? `${{Math.round(g / 1000)}}k з`
+      : (g >= 1000 ? `${{(g / 1000).toFixed(1)}}k з` : `${{Math.round(g)}} з`));
+    const secVolStr = fmtSecVol(sr.capGold || 0);
+    const secVolTitle = `${{Math.round(sr.capGold || 0).toLocaleString('ru-RU')}} з`;
+    const secMetaRight = sw >= 175
+      ? `<span class="mono" style="font-size:9.5px;color:#FBBF24;flex-shrink:0;margin-left:auto;padding-right:6px;">${{secVolStr}}</span><span class="mono" style="font-size:9.5px;color:var(--muted);flex-shrink:0;">${{sr.totalCount}}</span>`
+      : `<span class="mono" style="font-size:9.5px;color:#FBBF24;flex-shrink:0;">${{secVolStr}}</span>`;
+
     htmlParts.push(`
       <div class="hm-sector" style="left:${{sx.toFixed(1)}}px;top:${{sy.toFixed(1)}}px;width:${{sw.toFixed(1)}}px;height:${{sh.toFixed(1)}}px;">
-        <div class="hm-sector-head" data-hmsec="${{sr.name.replace(/"/g, '&quot;')}}" title="Открыть сектор «${{sr.name}}» в таблице">
+        <div class="hm-sector-head" data-hmsec="${{sr.name.replace(/"/g, '&quot;')}}" title="Сектор «${{sr.name}}» · Объём рынка: ${{secVolTitle}} · ${{sr.totalCount}} товаров (клик — открыть в таблице)">
           <span style="overflow:hidden;text-overflow:ellipsis;">${{sr.name}}</span>
-          <span class="mono" style="font-size:9.5px;color:var(--muted);flex-shrink:0;">${{sr.totalCount}}</span>
+          ${{secMetaRight}}
         </div>
         ${{tilesHtml}}
       </div>
