@@ -3502,10 +3502,16 @@ function drawDynamicsChart(item) {{
       <div style="margin-top:3px; color:var(--muted);">Остаток: <b class="mono" style="color:var(--text);">${{p.avail}} шт.</b></div>
     `;
     tooltip.style.display = "block";
-    const pctX = (cx / 520) * 100;
-    tooltip.style.left = pctX > 60 ? "auto" : `calc(${{pctX}}% + 12px)`;
-    tooltip.style.right = pctX > 60 ? `calc(${{100 - pctX}}% + 12px)` : "auto";
-    tooltip.style.top = "52px";
+    const pctX = Math.max(0, Math.min(100, (cx / Math.max(1, vbW)) * 100));
+    const pxX = (cx / Math.max(1, vbW)) * bbox.width;
+    if (pctX > 62) {{
+      tooltip.style.left = "auto";
+      tooltip.style.right = `${{Math.max(12, Math.round(bbox.width - pxX + 14))}}px`;
+    }} else {{
+      tooltip.style.right = "auto";
+      tooltip.style.left = `${{Math.max(12, Math.round(pxX + 14))}}px`;
+    }}
+    tooltip.style.top = "56px";
   }});
 
   hitRect?.addEventListener("mouseleave", () => {{
