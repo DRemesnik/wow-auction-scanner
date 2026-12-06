@@ -4116,7 +4116,11 @@ function renderLiveScanView() {{
   const salesEntries = livePayloadMeta && livePayloadMeta.salesByName ? Object.entries(livePayloadMeta.salesByName).filter(([, s]) => s && s.qty > 0) : [];
 
   document.getElementById("lkTotal").textContent = String(LIVE_ROWS.length);
-  document.getElementById("lkTotalSub").textContent = `${{withBook.length}} со стаканом · ${{LIVE_ROWS.length - withBook.length}} снайпер-лог`;
+  const comm = livePayloadMeta && livePayloadMeta.community;
+  const commSuffix = (comm && comm.active_scanners_today > 0)
+    ? ` · ${{comm.active_scanners_today}} сканер(ов) сегодня (${{comm.reports_today}} отч.)`
+    : "";
+  document.getElementById("lkTotalSub").textContent = `${{withBook.length}} со стаканом${{commSuffix || (' · ' + (LIVE_ROWS.length - withBook.length) + ' снайпер-лог')}}`;
   document.getElementById("lkFresh").textContent = `${{fresh15.length}} / ${{LIVE_ROWS.length}}`;
   if (LIVE_ROWS.length > 0) {{
     const minAge = Math.min(...LIVE_ROWS.filter(r => r.ageSec !== null).map(r => r.ageSec));

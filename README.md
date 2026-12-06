@@ -1,14 +1,15 @@
-# Goblin Broker: Forever (`v3.0`) — WoW: Forever EU Horde Suite
+# Goblin Broker: Forever (`v4.0.0`) — WoW: Forever EU Horde Suite
 
-Экосистема для анализа и торговли на аукционе **World of Warcraft: Forever (EU Орда)** с нулевым риском бана Blizzard ToS:
-1. **Web-дэшборд (Live):** [dremesnik.github.io/wow-auction-scanner](https://dremesnik.github.io/wow-auction-scanner/)
-2. **Игровой аддон (`addon/ForeverSniper/`):** двухрежимный **Снайпер + Сканер рынка** в стиле Modern Obsidian (`Inter`, `NoSnap` 9-slice, двойные бинды, 3-этапная стат. модель).
-3. **Desktop-компаньон (`desktop/GoblinBrokerDesktop.exe`):** нативное Windows-приложение (`46.5 КБ`, без установки, `0% CPU` в простое) для автоматической синхронизации живых цен на общий дэшборд.
+Квантовая экосистема для анализа и торговли на аукционе **World of Warcraft: Forever (EU Орда)** с нулевым риском бана Blizzard ToS:
+1. **Промо-сайт (RU / EN):** [dremesnik.github.io/wow-auction-scanner](https://dremesnik.github.io/wow-auction-scanner/) ([English version](https://dremesnik.github.io/wow-auction-scanner/?lang=en))
+2. **Живой веб-терминал v4.0 (Obsidian Glass):** [dremesnik.github.io/wow-auction-scanner/app/](https://dremesnik.github.io/wow-auction-scanner/app/) — 4-опорный квантовый терминал: Обзор рынка, Карта рынка (Squarified Treemap с объёмом профессий в золоте), Снайп-Центр (`vDrain`, `TTS`, защита `⚠ Падающий нож`, `⚡ Топ-20 Watchlist`), Профессии и P&L (учёт КД и матрица `Крафт → Распыл`) и Игровой скан сообщества.
+3. **Игровой аддон (`addon/ForeverSniper/` v4.0.0):** 1-клик Сканер всего АХ + миллисекундный Снайпер (`120ms RTT`) в стиле Modern Obsidian.
+4. **Desktop-компаньон (`desktop/GoblinBrokerDesktop.exe`):** нативное Windows-приложение (`46.5 КБ`, без установки, `0% CPU` в простое) с автообновлением аддона в 1 клик и мгновенной анонимной облачной синхронизацией.
 
-## Быстрый старт для друзей (v3.0, 2 минуты)
-1. **Аддон:** скопируйте папку `addon/ForeverSniper` в `World of Warcraft\_forever_\Interface\AddOns\ForeverSniper`.
-2. **Desktop App:** скачайте и запустите **`GoblinBrokerDesktop.exe`** — установка не нужна, путь к WoW и облачный HTTPS-сервер определяются автоматически.
-3. **Готово:** сканируйте рынок в игре — при выходе с персонажа, смене альта или `/reload` анонимные цены автоматически объединяются на общем Web-дэшборде.
+## Быстрый старт (v4.0.0, 60 секунд)
+1. **Скачайте релиз:** [Releases → Latest (`v4.0.0`)](https://github.com/DRemesnik/wow-auction-scanner/releases/latest) (`ForeverSniper-v4.0.0.zip` + `GoblinBrokerDesktop.exe`).
+2. **Аддон:** распакуйте `ForeverSniper` в `World of Warcraft\_forever_\Interface\AddOns\ForeverSniper` (или обновите в 1 клик через `GoblinBrokerDesktop.exe`).
+3. **Готово:** откройте [Снайп-Центр](https://dremesnik.github.io/wow-auction-scanner/app/), нажмите **`⚡ Топ-20 Watchlist`** и вставьте лимиты в `/fs` в игре — при остановке скана или `/reload` анонимные рыночные цены автоматически объединяются на общем терминале.
 
 ---
 

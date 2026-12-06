@@ -55,6 +55,12 @@ function jsonResp(obj, status = 200, extraHeaders = {}) {
   });
 }
 
+async function dailyClientHash(todayKey, ip) {
+  const data = new TextEncoder().encode(`${todayKey}:gb-v4:${ip || "anon"}`);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest)).slice(0, 6).map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
 function sanitizeItem(raw, nowSec) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const clean = {};
@@ -217,8 +223,24 @@ export default {
         }
       }
 
-      // Aggregate day-to-day Community Win Rate across all contributors (rolling 14 days)
+      // Aggregate anonymous daily active scanners & report count (zero PII: daily-salted hash kept private in separate KV key)
       const todayKey = new Date(nowSec * 1000).toISOString().slice(0, 10);
+      let contrib = { date: todayKey, hashes: [], reports: 0 };
+      try {
+        const cText = await env.TELEMETRY_KV.get("contrib_stats_v1");
+        if (cText) {
+          const parsedC = JSON.parse(cText);
+          if (parsedC && parsedC.date === todayKey && Array.isArray(parsedC.hashes)) {
+            contrib = { date: todayKey, hashes: parsedC.hashes.slice(0, 500), reports: Number(parsedC.reports || 0) };
+          }
+        }
+      } catch {}
+      const clientHash = await dailyClientHash(todayKey, request.headers.get("cf-connecting-ip"));
+      if (!contrib.hashes.includes(clientHash)) contrib.hashes.push(clientHash);
+      contrib.reports += 1;
+      await env.TELEMETRY_KV.put("contrib_stats_v1", JSON.stringify(contrib));
+
+      // Aggregate day-to-day Community Win Rate across all contributors (rolling 14 days)
       let incWrSum = 0, incWrCnt = 0, incDips = 0, incAtt = 0;
       for (const rec of Object.values(incoming.items)) {
         if (rec && typeof rec.winRate === "number" && Number.isFinite(rec.winRate) && rec.winRate >= 0 && rec.winRate <= 100 && Number(rec.attempts || 0) > 0) {
@@ -258,6 +280,11 @@ export default {
           stale_1h: stale1h,
           newest_sec: newestAge === null ? -1 : newestAge,
           oldest_sec: oldestAge === null ? -1 : oldestAge
+        },
+        community: {
+          date: todayKey,
+          active_scanners_today: contrib.hashes.length,
+          reports_today: contrib.reports
         },
         dailyWrHistory: existing.dailyWrHistory,
         items: existing.items,
