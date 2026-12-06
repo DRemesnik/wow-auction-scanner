@@ -1658,21 +1658,24 @@ def render_dashboard_html(data: dict) -> str:
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
 <style>
   :root {{
-    --bg: #070A10; --rail: #0C111C; --card: #111827; --card-alt: #182235;
-    --border: rgba(148, 163, 184, 0.12); --border-strong: rgba(148, 163, 184, 0.24);
-    --text: #F8FAFC; --muted: #94A3B8; --accent: #38BDF8; --accent-soft: rgba(56, 189, 248, 0.13);
-    --pos: #10B981; --neg: #F43F5E; --warn: #F59E0B; --purple: #A78BFA;
+    --bg: #030508; --rail: #070A11; --card: #0D111A; --card-alt: #151C2B;
+    --border: rgba(255, 255, 255, 0.08); --border-strong: rgba(255, 255, 255, 0.17);
+    --text: #F5F7FA; --muted: #8B95A7; --accent: #38BDF8; --accent-soft: rgba(56, 189, 248, 0.14);
+    --pos: #34D399; --neg: #FB7185; --warn: #F59E0B; --purple: #A78BFA;
   }}
-  * {{ box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #273248 #0C111C; }}
+  * {{ box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #263147 #070A11; }}
   ::-webkit-scrollbar {{ width: 7px; height: 7px; }}
-  ::-webkit-scrollbar-track {{ background: #0C111C; }}
-  ::-webkit-scrollbar-thumb {{ background: #273248; border-radius: 999px; border: 2px solid #0C111C; }}
+  ::-webkit-scrollbar-track {{ background: #070A11; }}
+  ::-webkit-scrollbar-thumb {{ background: #263147; border-radius: 999px; border: 2px solid #070A11; }}
   ::-webkit-scrollbar-thumb:hover {{ background: #38BDF8; }}
-  ::-webkit-scrollbar-corner {{ background: #0C111C; }}
+  ::-webkit-scrollbar-corner {{ background: #070A11; }}
   body {{
     margin: 0;
-    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    background: radial-gradient(1100px 420px at 55% -120px, rgba(56, 189, 248, 0.08), transparent 65%), var(--bg);
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif;
+    background:
+      radial-gradient(1200px 460px at 52% -140px, rgba(56, 189, 248, 0.11), transparent 68%),
+      radial-gradient(700px 380px at 88% 12%, rgba(52, 211, 153, 0.05), transparent 70%),
+      var(--bg);
     color: var(--text);
     line-height: 1.45;
     font-variant-numeric: tabular-nums;
@@ -1713,17 +1716,27 @@ def render_dashboard_html(data: dict) -> str:
     color: var(--muted); padding: 7px 10px; font-size: 13px; font-weight: 500;
     cursor: pointer; font-family: inherit; text-align: left; transition: all .14s ease;
   }}
-  .nav-btn:hover {{ background: rgba(255,255,255,0.03); color: var(--text); }}
-  .nav-btn.active {{ background: var(--accent-soft); border-color: rgba(0,180,216,0.32); color: var(--text); }}
+  .nav-btn:hover {{ background: rgba(255,255,255,0.045); color: var(--text); }}
+  .nav-btn.active {{
+    background: linear-gradient(90deg, rgba(56,189,248,0.16), rgba(56,189,248,0.05));
+    border-color: rgba(56,189,248,0.34); color: #FFFFFF;
+    box-shadow: inset 2px 0 0 var(--accent), 0 4px 14px rgba(0,0,0,0.32);
+  }}
   .nav-left {{ display: inline-flex; align-items: center; gap: 9px; }}
-  .nav-count {{ font-family: "Fira Code", monospace; font-size: 11px; color: var(--muted); background: rgba(255,255,255,0.04); padding: 1px 6px; border-radius: 999px; }}
-  .rail-footer {{ margin-top: auto; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 11px 12px; font-size: 11.5px; color: var(--muted); }}
+  .nav-count {{ font-family: "JetBrains Mono", monospace; font-size: 10.5px; color: var(--muted); background: rgba(255,255,255,0.05); padding: 1px 6px; border-radius: 999px; }}
+  .rail-footer {{
+    margin-top: auto;
+    background: linear-gradient(180deg, rgba(18,23,34,0.85), rgba(10,13,20,0.95));
+    border: 1px solid var(--border); border-radius: 12px; padding: 12px 13px; font-size: 11.5px; color: var(--muted);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.06);
+  }}
   .main {{ display: flex; flex-direction: column; min-width: 0; }}
   .context-bar {{
     position: sticky; top: 0; z-index: 10;
-    background: rgba(8, 11, 18, 0.88); backdrop-filter: blur(10px);
+    background: rgba(5, 7, 12, 0.78); backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
     border-bottom: 1px solid var(--border);
-    padding: 12px 24px;
+    padding: 11px 24px;
     display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
   }}
   .crumb {{ display: flex; align-items: center; gap: 8px; font-size: 13px; }}
@@ -1743,14 +1756,18 @@ def render_dashboard_html(data: dict) -> str:
   .content {{ padding: 10px 20px 28px; display: flex; flex-direction: column; gap: 10px; max-width: 2100px; width: 100%; margin: 0 auto; }}
   .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 9px; }}
   .card {{
-    background: linear-gradient(180deg, rgba(22, 30, 48, 0.92), rgba(15, 21, 35, 0.96));
-    border: 1px solid var(--border); border-radius: 11px; padding: 12px 15px;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.04), 0 4px 18px rgba(0,0,0,0.22);
+    background: linear-gradient(180deg, rgba(19, 25, 38, 0.86), rgba(10, 13, 20, 0.94));
+    border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 10px 30px rgba(0,0,0,0.42);
   }}
-  .kpi-grid .card {{ padding: 9px 12px; transition: border-color .16s ease, transform .16s ease; }}
-  .kpi-grid .card .card-val {{ font-size: 20px; margin-top: 3px; }}
-  .kpi-grid .card .card-sub {{ margin-top: 2px; font-size: 11px; }}
-  .kpi-grid .card:hover {{ border-color: var(--border-strong); transform: translateY(-1px); }}
+  .kpi-grid .card {{ padding: 11px 14px; position: relative; overflow: hidden; transition: border-color .2s ease, transform .2s ease, box-shadow .2s ease; }}
+  .kpi-grid .card:nth-child(1) {{ background: radial-gradient(240px 120px at 92% 0%, rgba(56,189,248,0.13), transparent 72%), linear-gradient(180deg, rgba(19,25,38,0.88), rgba(10,13,20,0.96)); }}
+  .kpi-grid .card:nth-child(2) {{ background: radial-gradient(240px 120px at 92% 0%, rgba(52,211,153,0.12), transparent 72%), linear-gradient(180deg, rgba(19,25,38,0.88), rgba(10,13,20,0.96)); }}
+  .kpi-grid .card:nth-child(3) {{ background: radial-gradient(240px 120px at 92% 0%, rgba(245,158,11,0.12), transparent 72%), linear-gradient(180deg, rgba(19,25,38,0.88), rgba(10,13,20,0.96)); }}
+  .kpi-grid .card:nth-child(4) {{ background: radial-gradient(240px 120px at 92% 0%, rgba(167,139,250,0.13), transparent 72%), linear-gradient(180deg, rgba(19,25,38,0.88), rgba(10,13,20,0.96)); }}
+  .kpi-grid .card .card-val {{ font-size: 21px; margin-top: 4px; letter-spacing: -0.03em; }}
+  .kpi-grid .card .card-sub {{ margin-top: 3px; font-size: 11px; }}
+  .kpi-grid .card:hover {{ border-color: var(--border-strong); transform: translateY(-2px); box-shadow: inset 0 1px 0 rgba(255,255,255,0.12), 0 14px 36px rgba(0,0,0,0.55); }}
   .dt-bento {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 12px; }}
   .dt-hex-big {{ font-family: "Fira Code", monospace; font-size: 24px; font-weight: 700; color: var(--text); }}
   .seg-bar {{ display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: #1E293B; gap: 2px; margin-bottom: 10px; }}
@@ -1780,12 +1797,15 @@ def render_dashboard_html(data: dict) -> str:
   .sig-bad {{ background: rgba(239, 68, 68, 0.12); color: #EF4444; border: 1px solid rgba(239, 68, 68, 0.32); }}
   .workspace-split {{ display: flex; flex-direction: column; gap: 10px; }}
   #inspectorSection {{ position: static; }}
-  .inspector-grid {{ display: grid; grid-template-columns: minmax(0, 1.38fr) minmax(430px, 535px); gap: 12px; align-items: start; }}
+  .inspector-grid {{ display: grid; grid-template-columns: minmax(0, 1.24fr) minmax(460px, 560px); gap: 14px; align-items: stretch; }}
   #inspectorSection.dock-collapsed .inspector-grid {{ display: none; }}
-  .insp-metrics {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }}
-  .insp-kv {{ background: var(--rail); border: 1px solid var(--border); border-radius: 7px; padding: 5px 8px; min-width: 0; }}
-  .insp-k {{ font-size: 9.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
-  .insp-v {{ font-family: "JetBrains Mono", monospace; font-size: 12px; font-weight: 600; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .insp-metrics {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }}
+  .insp-kv {{
+    background: rgba(7, 10, 17, 0.85); border: 1px solid var(--border); border-radius: 9px; padding: 7px 10px; min-width: 0;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.04);
+  }}
+  .insp-k {{ font-size: 9.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .insp-v {{ font-family: "JetBrains Mono", monospace; font-size: 12.5px; font-weight: 600; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
   .prof-tabs-wrap {{ position: relative; display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }}
   .prof-tabs {{ display: flex; gap: 6px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; scroll-behavior: smooth; flex: 1; min-width: 0; padding: 2px 0; }}
   .prof-tabs::-webkit-scrollbar {{ display: none; }}
@@ -1806,16 +1826,25 @@ def render_dashboard_html(data: dict) -> str:
   .prof-tab.active {{ color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }}
   .tab-cnt {{ font-family: "Fira Code", monospace; font-size: 10.5px; opacity: .8; }}
   .controls {{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }}
-  .btn {{ background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 12.5px; font-weight: 500; transition: all .14s ease; font-family: inherit; }}
-  .btn:hover {{ border-color: var(--border-strong); background: var(--card-alt); }}
-  .btn.active {{ border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }}
-  .table-wrap {{ background: var(--card); border: 1px solid var(--border); border-radius: 11px; overflow: auto; max-height: 760px; box-shadow: 0 6px 24px rgba(0,0,0,0.25); }}
+  .btn {{
+    background: rgba(15, 20, 31, 0.88); color: var(--text); border: 1px solid var(--border);
+    border-radius: 999px; padding: 6px 13px; cursor: pointer; font-size: 12px; font-weight: 500;
+    transition: all .16s ease; font-family: inherit;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.05);
+  }}
+  .btn:hover {{ border-color: var(--border-strong); background: var(--card-alt); transform: translateY(-1px); }}
+  .btn.active {{ border-color: rgba(56,189,248,0.55); color: #FFFFFF; background: rgba(56,189,248,0.16); box-shadow: 0 0 16px rgba(56,189,248,0.14); }}
+  .table-wrap {{
+    background: linear-gradient(180deg, rgba(16, 21, 32, 0.88), rgba(9, 12, 19, 0.96));
+    border: 1px solid var(--border); border-radius: 14px; overflow: auto; max-height: 760px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.07), 0 12px 36px rgba(0,0,0,0.45);
+  }}
   .hide-reagents .col-reagents {{ display: none; }}
   table {{ width: 100%; border-collapse: collapse; }}
-  th, td {{ padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: left; font-size: 12.5px; white-space: nowrap; }}
+  th, td {{ padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,0.055); text-align: left; font-size: 12.5px; white-space: nowrap; }}
   .item-name-txt {{ max-width: 310px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; font-weight: 500; line-height: 1.25; }}
   .item-prof-sub {{ font-size: 10.5px; color: var(--muted); line-height: 1.2; margin-top: 1px; }}
-  th {{ position: sticky; top: 0; z-index: 2; color: var(--muted); font-weight: 600; background: #0B101B; font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; white-space: nowrap; border-bottom: 1px solid var(--border-strong); }}
+  th {{ position: sticky; top: 0; z-index: 2; color: var(--muted); font-weight: 600; background: rgba(8, 11, 18, 0.94); backdrop-filter: blur(12px); font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; white-space: nowrap; border-bottom: 1px solid var(--border-strong); }}
   th.num, td.num {{ text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }}
   td.num .coin-price {{ justify-content: flex-end; }}
   th.sortable {{ cursor: pointer; user-select: none; }}
@@ -2231,9 +2260,9 @@ def render_dashboard_html(data: dict) -> str:
           <button class="btn" id="toggleDockBtn" style="padding:3px 9px; font-size:11px; color:var(--muted);">▲ Свернуть панель</button>
         </div>
         <div class="inspector-grid">
-          <div class="card" id="inspPaneChart" style="position:relative; padding:10px 12px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:5px;">
-              <div id="chartTitle" style="font-weight:600; font-size:13px;">Выберите предмет</div>
+          <div class="card" id="inspPaneChart" style="position:relative; padding:14px 16px; display:flex; flex-direction:column;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+              <div id="chartTitle" style="font-weight:700; font-size:14px; letter-spacing:-0.01em;">Выберите предмет</div>
               <div class="chart-toolbar" style="margin:0; padding:0; border:0;">
                 <div class="seg-group" id="chartRangeGroup" title="Период отображения">
                   <button class="seg-btn" data-crange="24">24ч</button>
@@ -2245,49 +2274,49 @@ def render_dashboard_html(data: dict) -> str:
                   <button class="seg-btn active" data-cmode="auto">Линии + Тренд</button>
                   <button class="seg-btn" data-cmode="daily">По дням</button>
                 </div>
-                <button class="seg-btn active" id="chartClipBtn" style="background:var(--rail); border:1px solid var(--border); padding:3px 7px;" title="Скрывать одиночные ценовые прострелы">✂ Без выбросов</button>
+                <button class="seg-btn active" id="chartClipBtn" style="background:var(--rail); border:1px solid var(--border); padding:3px 8px;" title="Скрывать одиночные ценовые прострелы">✂ Без выбросов</button>
               </div>
             </div>
-            <div id="chartLegend" style="display:flex; gap:10px; flex-wrap:wrap; font-size:11px; color:var(--muted); margin-bottom:4px;"></div>
-            <svg id="dynSvg" viewBox="0 0 820 258" style="width:100%; height:172px; display:block; overflow:visible;"></svg>
-            <div id="chartTooltip" style="position:absolute; display:none; pointer-events:none; background:rgba(13,17,28,0.96); border:1px solid var(--border-strong); border-radius:8px; padding:8px 11px; font-size:11.5px; box-shadow:0 10px 24px rgba(0,0,0,0.55); z-index:20; min-width:195px;"></div>
+            <div id="chartLegend" style="display:flex; gap:10px; flex-wrap:wrap; font-size:11px; color:var(--muted); margin-bottom:6px;"></div>
+            <svg id="dynSvg" viewBox="0 0 1040 258" style="width:100%; height:220px; display:block; overflow:visible;"></svg>
+            <div id="chartTooltip" style="position:absolute; display:none; pointer-events:none; background:rgba(9,12,20,0.96); backdrop-filter:blur(14px); border:1px solid var(--border-strong); border-radius:10px; padding:9px 12px; font-size:11.5px; box-shadow:0 14px 32px rgba(0,0,0,0.65); z-index:20; min-width:195px;"></div>
 
-            <div class="trend-box" id="chartTrendBox" style="display:none; margin-top:5px; padding:7px 9px;">
+            <div class="trend-box" id="chartTrendBox" style="display:none; margin-top:auto; padding:8px 10px;">
               <div class="trend-head">
                 <div id="trendVerdictBadge">—</div>
                 <div id="trendPricePos" class="meta" style="font-size:11px;">—</div>
               </div>
-              <div class="trend-kpis" style="margin-top:5px; gap:6px;">
-                <div class="trend-kv" style="padding:4px 7px;"><div class="trend-k" id="tkRecentLbl">Ср. 24ч vs База</div><div class="trend-v" id="tvRecentVsPrior" style="font-size:11.5px;">—</div></div>
-                <div class="trend-kv" style="padding:4px 7px;"><div class="trend-k">Скорость тренда</div><div class="trend-v" id="tvSlopeDay" style="font-size:11.5px;">—</div></div>
-                <div class="trend-kv" style="padding:4px 7px;"><div class="trend-k">Коридор P10–P90</div><div class="trend-v" id="tvCorridor" style="font-size:11.5px;">—</div></div>
+              <div class="trend-kpis" style="margin-top:6px; gap:8px;">
+                <div class="trend-kv" style="padding:5px 8px;"><div class="trend-k" id="tkRecentLbl">Ср. 24ч vs База</div><div class="trend-v" id="tvRecentVsPrior" style="font-size:11.5px;">—</div></div>
+                <div class="trend-kv" style="padding:5px 8px;"><div class="trend-k">Скорость тренда</div><div class="trend-v" id="tvSlopeDay" style="font-size:11.5px;">—</div></div>
+                <div class="trend-kv" style="padding:5px 8px;"><div class="trend-k">Коридор P10–P90</div><div class="trend-v" id="tvCorridor" style="font-size:11.5px;">—</div></div>
               </div>
               <div class="day-strip hidden" id="trendDayStrip"></div>
             </div>
           </div>
 
-          <div class="card" id="inspectorDetail" style="padding:10px 12px;">
+          <div class="card" id="inspectorDetail" style="padding:14px 16px; display:flex; flex-direction:column;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-              <div id="inspName" style="font-size:14.5px; font-weight:700;">—</div>
+              <div id="inspName" style="font-size:15.5px; font-weight:700; letter-spacing:-0.015em;">—</div>
               <div class="seg-group" id="dockRightTabs">
                 <button class="seg-btn active" data-drtab="calc">🎯 Снайпер · Партия</button>
                 <button class="seg-btn" data-drtab="hourly">⏰ 24ч Профиль</button>
               </div>
             </div>
-            <div id="inspReason" style="font-size:11px; color:var(--accent); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">—</div>
-            <div id="inspReagents" class="meta" style="margin-top:2px; font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Реагенты: —</div>
+            <div id="inspReason" style="font-size:11.5px; color:var(--accent); margin-top:4px; line-height:1.38;">—</div>
+            <div id="inspReagents" class="meta" style="margin-top:3px; font-size:11.5px;">Реагенты: —</div>
             <div class="insp-metrics">
               <div class="insp-kv"><div class="insp-k">Мин. АХ</div><div class="insp-v" id="inspMin">—</div></div>
               <div class="insp-kv"><div class="insp-k">Крафт</div><div class="insp-v" id="inspCost">—</div></div>
               <div class="insp-kv"><div class="insp-k">Профит (-5%)</div><div class="insp-v pos" id="inspProfit">—</div></div>
               <div class="insp-kv"><div class="insp-k">Ликвидность</div><div class="insp-v" id="inspLiq">—</div></div>
             </div>
-            <div id="inspLiveBox" style="display:none; margin-top:6px; padding:6px 9px; border-radius:7px; background:rgba(16,185,129,0.08); border:1px solid rgba(52,211,153,0.28); font-size:11px; line-height:1.4;"></div>
-            <div id="dockPaneCalc">
-              <div id="inspCalcBox" class="calc-box" style="display:none; margin-top:6px; padding:8px 10px;"></div>
+            <div id="inspLiveBox" style="display:none; margin-top:8px; padding:8px 11px; border-radius:9px; background:rgba(16,185,129,0.08); border:1px solid rgba(52,211,153,0.28); font-size:11.5px; line-height:1.45;"></div>
+            <div id="dockPaneCalc" style="margin-top:auto;">
+              <div id="inspCalcBox" class="calc-box" style="display:none; margin-top:8px; padding:10px 12px;"></div>
             </div>
-            <div id="dockPaneHourly" class="hidden">
-              <div id="inspHourlyBox" class="hourly-box" style="display:none; margin-top:6px; padding:8px 10px;"></div>
+            <div id="dockPaneHourly" class="hidden" style="margin-top:auto;">
+              <div id="inspHourlyBox" class="hourly-box" style="display:none; margin-top:8px; padding:10px 12px;"></div>
             </div>
           </div>
         </div>
@@ -3170,7 +3199,12 @@ function drawDynamicsChart(item) {{
     trendBox.style.display = "none";
   }}
 
-  const W = 738, H = 152, OX = 66, OY = 16;
+  const boxW = Math.round((svg.clientWidth || svg.parentElement?.clientWidth || 920));
+  const svgH = 258;
+  const cssH = Math.round(svg.clientHeight || 220) || 220;
+  const vbW = Math.max(680, Math.round(boxW * (svgH / cssH)));
+  svg.setAttribute("viewBox", `0 0 ${{vbW}} ${{svgH}}`);
+  const OX = 66, OY = 16, W = vbW - OX - 18, H = 152;
   const fmtAxisCopper = (c, spanRef) => {{
     if (c >= 100000 && spanRef >= 50000) return `${{Math.round(c / 10000)}}g`;
     if (c >= 10000) {{
