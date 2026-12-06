@@ -2186,7 +2186,7 @@ def render_dashboard_html(data: dict) -> str:
       <div>Каденс: <span class="mono">1ч → 4ч → 6ч</span></div>
       <div>Комиссия АХ: <span class="mono">5%</span></div>
       <div>Защита: <span style="color:var(--pos);">Анти-неликвид ON</span></div>
-      <a href="promo/" style="display:inline-flex;align-items:center;gap:6px;margin-top:10px;padding:6px 10px;border-radius:8px;background:rgba(56,189,248,0.10);border:1px solid rgba(56,189,248,0.28);color:#38BDF8;text-decoration:none;font-size:11.5px;font-weight:600;transition:background .15s ease;">✨ О продукте →</a>
+      <a href="../" style="display:inline-flex;align-items:center;gap:6px;margin-top:10px;padding:6px 10px;border-radius:8px;background:rgba(56,189,248,0.10);border:1px solid rgba(56,189,248,0.28);color:#38BDF8;text-decoration:none;font-size:11.5px;font-weight:600;transition:background .15s ease;">✨ О продукте →</a>
     </div>
   </aside>
 
@@ -5138,6 +5138,7 @@ renderTable();
   const SESSION_LIVE_KEY = "gb_live_manual_payload_v2";
   const LIVE_ENDPOINTS = [
     "https://goblin-broker-telemetry.d-remesnik-au.workers.dev/live_telemetry.json",
+    "../live_telemetry.json",
     "./live_telemetry.json"
   ];
 

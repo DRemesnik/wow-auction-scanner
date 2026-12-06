@@ -77,23 +77,24 @@ jobs:
         run: |
           gzip -c -6 data/ah_tracker.sqlite > _pages/ah_tracker.sqlite.gz
           rm -f _pages/ah_tracker.sqlite
-          cp data/dashboard.html _pages/index.html
+          mkdir -p _pages/app
+          cp data/dashboard.html _pages/app/index.html
           if [ -f data/live_telemetry.json ]; then
             cp data/live_telemetry.json _pages/live_telemetry.json
           fi
-          rm -rf _pages/promo
+          rm -rf _pages/assets _pages/promo
           if [ -d landing ]; then
-            mkdir -p _pages/promo
-            cp -r landing/. _pages/promo/
+            cp -r landing/. _pages/
           fi
-          ls -lh _pages/index.html _pages/ah_tracker.sqlite.gz
+          mkdir -p _pages/promo
+          printf '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=../"><title>Redirecting…</title><a href="../">Goblin Broker: Forever</a>\n' > _pages/promo/index.html
+          ls -lh _pages/index.html _pages/app/index.html _pages/ah_tracker.sqlite.gz
           cd _pages
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout --orphan gh-pages-fresh
           git rm -rf --cached . >/dev/null 2>&1 || true
-          git add index.html ah_tracker.sqlite.gz
+          git add index.html assets app promo ah_tracker.sqlite.gz
           if [ -f live_telemetry.json ]; then git add live_telemetry.json; fi
-          if [ -d promo ]; then git add promo; fi
           git commit -m "chore: update AH snapshot $(date -u +'%Y-%m-%d %H:%M UTC')"
           git push --force origin HEAD:gh-pages

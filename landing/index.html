@@ -9,12 +9,12 @@
 <meta property="og:type" content="website" />
 <meta property="og:title" content="Goblin Broker: Forever — Квантовый терминал аукциона WoW" />
 <meta property="og:description" content="Миллисекундный внутриигровой радар ForeverSniper (120ms) и 90-дневная аналитика EU Орда: реальные шт/мин, время сбыта TTS, защита от падающих ножей и Топ-20 Watchlist." />
-<meta property="og:url" content="https://dremesnik.github.io/wow-auction-scanner/promo/" />
-<meta property="og:image" content="https://dremesnik.github.io/wow-auction-scanner/promo/assets/ui_overview.png" />
+<meta property="og:url" content="https://dremesnik.github.io/wow-auction-scanner/" />
+<meta property="og:image" content="https://dremesnik.github.io/wow-auction-scanner/assets/ui_overview.png" />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="Goblin Broker: Forever — Квантовый терминал аукциона WoW" />
 <meta name="twitter:description" content="Миллисекундный радар в игре и 90-дневная аналитика аукциона EU Орда в одном стеклянном интерфейсе." />
-<meta name="twitter:image" content="https://dremesnik.github.io/wow-auction-scanner/promo/assets/ui_overview.png" />
+<meta name="twitter:image" content="https://dremesnik.github.io/wow-auction-scanner/assets/ui_overview.png" />
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2305070B'/%3E%3Cpath d='M16 4L27 16L16 28L5 16Z' fill='none' stroke='%2338BDF8' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='16' r='4.2' fill='%2334D399'/%3E%3C/svg%3E" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -701,7 +701,7 @@
         <button class="lang-btn active" data-lang="ru">RU</button>
         <button class="lang-btn" data-lang="en">EN</button>
       </div>
-      <a class="pill-cta" data-i18n="nav_cta" href="https://dremesnik.github.io/wow-auction-scanner/" target="_blank" rel="noopener">Открыть терминал</a>
+      <a class="pill-cta" data-i18n="nav_cta" href="app/">Открыть терминал</a>
     </div>
   </div>
 </header>
@@ -716,7 +716,7 @@
         Миллисекундный радар в игре и 90-дневная аналитика в браузере. Реальные сделки в минуту, время сбыта и арбитраж — в одном стеклянном интерфейсе.
       </p>
       <div class="hero-actions">
-        <a class="btn-apple btn-apple-primary" data-i18n="cta_term" href="https://dremesnik.github.io/wow-auction-scanner/" target="_blank" rel="noopener">Открыть живой терминал</a>
+        <a class="btn-apple btn-apple-primary" data-i18n="cta_term" href="app/">Открыть живой терминал</a>
         <a class="btn-apple btn-apple-ghost" data-i18n="cta_addon" href="https://github.com/DRemesnik/wow-auction-scanner/releases/latest" target="_blank" rel="noopener">Скачать ForeverSniper v3.2.0</a>
       </div>
 
@@ -971,7 +971,7 @@
       <h2 data-i18n="climax_h2">Попробуй сам.</h2>
       <p data-i18n="climax_p">Бесплатно и с открытым кодом. Открой живой терминал прямо в браузере или установи аддон ForeverSniper v3.2.0.</p>
       <div class="hero-actions">
-        <a class="btn-apple btn-apple-primary" data-i18n="cta_term" href="https://dremesnik.github.io/wow-auction-scanner/" target="_blank" rel="noopener">Открыть живой терминал</a>
+        <a class="btn-apple btn-apple-primary" data-i18n="cta_term" href="app/">Открыть живой терминал</a>
         <a class="btn-apple btn-apple-ghost" data-i18n="cta_addon" href="https://github.com/DRemesnik/wow-auction-scanner/releases/latest" target="_blank" rel="noopener">Скачать ForeverSniper v3.2.0</a>
       </div>
     </div>
@@ -1589,7 +1589,7 @@ if (scScreen && lb && lbImg) {
 // Live Telemetry Hook (fetches real server pulse from gh-pages or Worker with silent fallback)
 (async function hydrateLiveTelemetry() {
   const urls = [
-    '../live_telemetry.json',
+    './live_telemetry.json',
     'https://goblin-broker-telemetry.d-remesnik-au.workers.dev/live_telemetry.json'
   ];
   for (const url of urls) {
