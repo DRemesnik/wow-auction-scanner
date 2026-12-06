@@ -1439,7 +1439,17 @@ def render_dashboard_html(data: dict) -> str:
             f"</tr>"
         )
 
-    items_json = json.dumps(
+    def _json_for_script(obj: object) -> str:
+        return (
+            json.dumps(obj, ensure_ascii=False)
+            .replace("&", "\\u0026")
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        )
+
+    items_json = _json_for_script(
         [
             {
                 "item_id": it.item_id,
@@ -1475,13 +1485,12 @@ def render_dashboard_html(data: dict) -> str:
                 "trend_dir": it.trend_dir,
             }
             for it in data["items"]
-        ],
-        ensure_ascii=False,
+        ]
     )
-    extra_catalog_json = json.dumps(data.get("extra_catalog", {}), ensure_ascii=False)
-    initial_live_json = json.dumps(data.get("initial_live"), ensure_ascii=False)
-    intel_json = json.dumps(data.get("intel") or {}, ensure_ascii=False)
-    history_json = json.dumps(data.get("history", {}), ensure_ascii=False)
+    extra_catalog_json = _json_for_script(data.get("extra_catalog", {}))
+    initial_live_json = _json_for_script(data.get("initial_live"))
+    intel_json = _json_for_script(data.get("intel") or {})
+    history_json = _json_for_script(data.get("history", {}))
 
     profitable_crafts = sum(1 for it in data["items"] if (it.craft_profit_copper or 0) > 0 and it.liquidity_label != "Низкая")
     action_signals = sum(1 for it in data["items"] if it.trade_signal in {"КРАФТИТЬ", "СКУПКА", "ВЫГОДНО"})
@@ -4103,6 +4112,10 @@ function updateLiveSortHeaders() {{
   }});
 }}
 
+function escHtml(s) {{
+  return String(s ?? "").replace(/[&<>"']/g, c => ({{ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }}[c]));
+}}
+
 function renderLiveScanView() {{
   const tbody = document.getElementById("liveScanBody");
   if (!tbody) return;
@@ -4152,7 +4165,7 @@ function renderLiveScanView() {{
   const top6Drain = [...withBook].filter(r => r.vDrain > 0).sort((a, b) => b.turnoverCopper - a.turnoverCopper).slice(0, 5);
   drainBox.innerHTML = top6Drain.length ? top6Drain.map(r => `
     <div class="live-mini-item" data-live-pick="${{r.item_id}}">
-      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b class="${{r.quality ? 'q-' + r.quality : ''}}">${{r.name_ru}}</b> <span class="meta">· ${{r.vDrain}}/ч</span></span>
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b class="${{r.quality ? 'q-' + r.quality : ''}}">${{escHtml(r.name_ru)}}</b> <span class="meta">· ${{r.vDrain}}/ч</span></span>
       <span class="mono pos">${{fmtCoinsHtml(r.turnoverCopper)}}/ч</span>
     </div>
   `).join("") : `<div class="meta">Нет позиций с ненулевым выкупом vDrain</div>`;
@@ -4168,7 +4181,7 @@ function renderLiveScanView() {{
       : `<span class="mono" style="color:${{(r.apiDeltaPct || 0) < 0 ? '#34D399' : '#F59E0B'}};">${{(r.apiDeltaPct || 0) > 0 ? '+' : ''}}${{Math.round(r.apiDeltaPct || 0)}}% к API</span>`;
     return `
       <div class="live-mini-item" data-live-pick="${{r.item_id}}">
-        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b class="${{r.quality ? 'q-' + r.quality : ''}}">${{r.name_ru}}</b> <span class="meta">${{fmtCoinsHtml(r.p1)}}</span></span>
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b class="${{r.quality ? 'q-' + r.quality : ''}}">${{escHtml(r.name_ru)}}</b> <span class="meta">${{fmtCoinsHtml(r.p1)}}</span></span>
         ${{badgeTxt}}
       </div>
     `;
@@ -4178,12 +4191,15 @@ function renderLiveScanView() {{
   // Build day-to-day Community Win Rate trend (preferring Worker dailyWrHistory, falling back to UTC date grouping of LIVE_ROWS)
   let wrDays = [];
   if (livePayloadMeta && Array.isArray(livePayloadMeta.dailyWrHistory) && livePayloadMeta.dailyWrHistory.length > 0) {{
-    wrDays = livePayloadMeta.dailyWrHistory.slice(-7).map(d => ({{
-      label: String(d.date || "").slice(5).split("-").reverse().join("."),
-      avgWr: Math.round(Number(d.avgWr || 0)),
-      dips: Number(d.dips || 0),
-      reports: Number(d.reports || 1)
-    }}));
+    wrDays = livePayloadMeta.dailyWrHistory
+      .filter(d => d && /^\d{4}-\d{2}-\d{2}$/.test(String(d.date || "")))
+      .slice(-7)
+      .map(d => ({{
+        label: escHtml(String(d.date).slice(5).split("-").reverse().join(".")),
+        avgWr: Math.max(0, Math.min(100, Math.round(Number(d.avgWr || 0)))),
+        dips: Math.max(0, Number(d.dips || 0)),
+        reports: Math.max(1, Number(d.reports || 1))
+      }}));
   }} else {{
     const byDay = new Map();
     for (const r of LIVE_ROWS) {{
@@ -4237,7 +4253,7 @@ function renderLiveScanView() {{
   const topSn = [...LIVE_ROWS].filter(r => r.dipsTotal > 0).sort((a, b) => b.dipsTotal - a.dipsTotal).slice(0, 2);
   const snHtml = topSn.map(r => `
     <div class="live-mini-item" data-live-pick="${{r.item_id}}">
-      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b>${{r.name_ru}}</b> <span class="meta">· просадок: ${{r.dipsTotal}}</span></span>
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b>${{escHtml(r.name_ru)}}</b> <span class="meta">· просадок: ${{r.dipsTotal}}</span></span>
       <span class="mono" style="color:#38BDF8;">${{r.sniperScore ? 'Score ' + r.sniperScore : 'LIVE'}}</span>
     </div>
   `).join("");
@@ -4515,6 +4531,7 @@ function applyTelemetryPayload(payload, sourceLabel) {{
       winRate: lv.winRate !== undefined ? Number(lv.winRate) : null,
       attempts: Number(lv.attempts || 0),
       scans: Number(lv.scans || 0),
+      updatedAt: lv.updatedAt ? Number(lv.updatedAt) : null,
       ageSec,
       sale: salesByName[name_ru] || null,
       liveCraftCost,

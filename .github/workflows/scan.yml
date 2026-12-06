@@ -24,6 +24,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -37,7 +38,11 @@ jobs:
         run: |
           mkdir -p data
           rm -rf _pages
-          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+          set +e
+          git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1
+          RC=$?
+          set -e
+          if [ "$RC" -eq 0 ]; then
             git fetch origin gh-pages --depth=1
             git worktree add _pages origin/gh-pages
             if [ -f _pages/ah_tracker.sqlite.gz ]; then
@@ -48,9 +53,20 @@ jobs:
             if [ -f _pages/live_telemetry.json ]; then
               cp _pages/live_telemetry.json data/live_telemetry.json
             fi
-            curl -fsSL "https://goblin-broker-telemetry.d-remesnik-au.workers.dev/live_telemetry.json" -o data/live_telemetry.json || true
-          else
+            if curl -fsSL --max-time 15 "https://goblin-broker-telemetry.d-remesnik-au.workers.dev/live_telemetry.json" -o data/live_telemetry.tmp; then
+              if python3 -m json.tool data/live_telemetry.tmp >/dev/null 2>&1; then
+                mv data/live_telemetry.tmp data/live_telemetry.json
+              else
+                rm -f data/live_telemetry.tmp
+              fi
+            else
+              rm -f data/live_telemetry.tmp
+            fi
+          elif [ "$RC" -eq 2 ]; then
             git worktree add --orphan -b gh-pages _pages
+          else
+            echo "ERROR: git ls-remote failed with exit code $RC — aborting to protect 90-day DB."
+            exit "$RC"
           fi
 
       - name: Initialize DB and fetch/sync AH data

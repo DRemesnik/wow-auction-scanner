@@ -71,9 +71,9 @@ function sanitizeItem(raw, nowSec) {
     if (v < bounds[0] || v > bounds[1]) continue;
     clean[k] = v;
   }
-  // Clamp updatedAt strictly to [nowSec - 86400, nowSec + 120] to prevent future-timestamp poisoning
+  // Clamp updatedAt strictly to [nowSec - 86400, nowSec] to prevent future-timestamp poisoning
   if (typeof clean.updatedAt === "number") {
-    if (clean.updatedAt > nowSec + 120) clean.updatedAt = nowSec;
+    if (clean.updatedAt > nowSec) clean.updatedAt = nowSec;
     if (clean.updatedAt < nowSec - 86400) clean.updatedAt = nowSec - 86400;
   } else {
     clean.updatedAt = nowSec;
@@ -158,28 +158,45 @@ export default {
       }
 
       let existing = { items: {}, salesByName: {}, dailyWrHistory: [] };
+      let prevText;
       try {
-        const prevText = await env.TELEMETRY_KV.get("live_telemetry_v2");
-        if (prevText) {
+        prevText = await env.TELEMETRY_KV.get("live_telemetry_v2");
+      } catch {
+        return jsonResp({ error: "Storage temporarily unavailable" }, 503);
+      }
+      if (prevText) {
+        try {
           const parsed = JSON.parse(prevText);
           if (parsed && parsed.items && typeof parsed.items === "object") existing.items = parsed.items;
           if (parsed && parsed.salesByName && typeof parsed.salesByName === "object") existing.salesByName = parsed.salesByName;
           if (parsed && Array.isArray(parsed.dailyWrHistory)) existing.dailyWrHistory = parsed.dailyWrHistory;
+        } catch {
+          return jsonResp({ error: "Corrupted storage state" }, 503);
         }
-      } catch {}
+      }
 
       const nowSec = Math.floor(Date.now() / 1000);
       let updatedCount = 0;
+      const sanitizedBatch = [];
+      const PRESERVE_SNIPER_KEYS = ["winRate", "attempts", "dips", "avgFloor", "dipDepthAvg", "dipDurAvg", "reboundRatio"];
 
       for (const [itemId, rawRec] of Object.entries(incoming.items)) {
         if (!/^\d{1,7}$/.test(itemId)) continue;
         const clean = sanitizeItem(rawRec, nowSec);
         if (!clean) continue;
+        sanitizedBatch.push(clean);
 
         const prev = existing.items[itemId];
         const prevTs = prev && typeof prev.updatedAt === "number" ? Math.min(prev.updatedAt, nowSec) : 0;
         if (!prev || clean.updatedAt >= prevTs) {
-          existing.items[itemId] = clean;
+          // Selective merge: preserve sniper telemetry if incoming instant-sync payload omits it
+          const mergedRec = prev ? { ...prev, ...clean } : clean;
+          if (prev) {
+            for (const sk of PRESERVE_SNIPER_KEYS) {
+              if (clean[sk] === undefined && prev[sk] !== undefined) mergedRec[sk] = prev[sk];
+            }
+          }
+          existing.items[itemId] = mergedRec;
           updatedCount++;
         }
       }
@@ -191,9 +208,10 @@ export default {
         existing.items = Object.fromEntries(itemEntries.slice(0, MAX_ITEMS));
       }
 
+      const SAFE_NAME_RE = /^[\p{L}\p{N}\s:.\-,'()[\]]{1,80}$/u;
       if (incoming.salesByName && typeof incoming.salesByName === "object" && !Array.isArray(incoming.salesByName)) {
         for (const [name, sr] of Object.entries(incoming.salesByName)) {
-          if (typeof name !== "string" || name.length === 0 || name.length > 80) continue;
+          if (typeof name !== "string" || !SAFE_NAME_RE.test(name)) continue;
           if (!sr || typeof sr !== "object") continue;
           if (typeof sr.avgSellNet !== "number" || !Number.isFinite(sr.avgSellNet)) continue;
           if (typeof sr.qty !== "number" || !Number.isFinite(sr.qty)) continue;
@@ -223,45 +241,64 @@ export default {
         }
       }
 
-      // Aggregate anonymous daily active scanners & report count (zero PII: daily-salted hash kept private in separate KV key)
+      // Aggregate anonymous daily active scanners & per-client attempt-weighted WR (zero PII)
       const todayKey = new Date(nowSec * 1000).toISOString().slice(0, 10);
-      let contrib = { date: todayKey, hashes: [], reports: 0 };
+      let contrib = { date: todayKey, hashes: [], reports: 0, wrByClient: {} };
       try {
         const cText = await env.TELEMETRY_KV.get("contrib_stats_v1");
         if (cText) {
           const parsedC = JSON.parse(cText);
           if (parsedC && parsedC.date === todayKey && Array.isArray(parsedC.hashes)) {
-            contrib = { date: todayKey, hashes: parsedC.hashes.slice(0, 500), reports: Number(parsedC.reports || 0) };
+            contrib = {
+              date: todayKey,
+              hashes: parsedC.hashes.slice(0, 500),
+              reports: Number(parsedC.reports || 0),
+              wrByClient: (parsedC.wrByClient && typeof parsedC.wrByClient === "object") ? parsedC.wrByClient : {}
+            };
           }
         }
       } catch {}
       const clientHash = await dailyClientHash(todayKey, request.headers.get("cf-connecting-ip"));
       if (!contrib.hashes.includes(clientHash)) contrib.hashes.push(clientHash);
       contrib.reports += 1;
-      await env.TELEMETRY_KV.put("contrib_stats_v1", JSON.stringify(contrib));
 
-      // Aggregate day-to-day Community Win Rate across all contributors (rolling 14 days)
-      let incWrSum = 0, incWrCnt = 0, incDips = 0, incAtt = 0;
-      for (const rec of Object.values(incoming.items)) {
-        if (rec && typeof rec.winRate === "number" && Number.isFinite(rec.winRate) && rec.winRate >= 0 && rec.winRate <= 100 && Number(rec.attempts || 0) > 0) {
-          incWrSum += rec.winRate;
-          incWrCnt += 1;
+      // Compute attempt-weighted WR strictly from sanitized items; deduplicate per clientHash/day
+      let wWrSum = 0, wAttSum = 0, incDips = 0;
+      for (const rec of sanitizedBatch) {
+        const att = Number(rec.attempts || 0);
+        if (typeof rec.winRate === "number" && att > 0) {
+          wWrSum += rec.winRate * att;
+          wAttSum += att;
           incDips += Number(rec.dips || rec.dipCount || 0);
-          incAtt += Number(rec.attempts || 0);
         }
       }
-      if (incWrCnt > 0) {
-        const batchAvg = incWrSum / incWrCnt;
+      if (wAttSum > 0) {
+        contrib.wrByClient[clientHash] = {
+          wr: Math.round((wWrSum / wAttSum) * 10) / 10,
+          att: wAttSum,
+          dips: incDips
+        };
+      }
+      await env.TELEMETRY_KV.put("contrib_stats_v1", JSON.stringify(contrib));
+
+      const clientEntries = Object.values(contrib.wrByClient);
+      if (clientEntries.length > 0) {
+        let totW = 0, totA = 0, totDips = 0;
+        for (const ce of clientEntries) {
+          const a = Math.max(1, Number(ce.att || 1));
+          totW += Number(ce.wr || 0) * a;
+          totA += a;
+          totDips += Number(ce.dips || 0);
+        }
         let dayRec = existing.dailyWrHistory.find(d => d && d.date === todayKey);
         if (!dayRec) {
-          dayRec = { date: todayKey, wrSum: 0, reports: 0, avgWr: 0, dips: 0, attempts: 0 };
+          dayRec = { date: todayKey, avgWr: 0, dips: 0, attempts: 0, reports: 0 };
           existing.dailyWrHistory.push(dayRec);
         }
-        dayRec.wrSum = Number(dayRec.wrSum || 0) + batchAvg;
-        dayRec.reports = Number(dayRec.reports || 0) + 1;
-        dayRec.avgWr = Math.round((dayRec.wrSum / dayRec.reports) * 10) / 10;
-        dayRec.dips = Math.max(Number(dayRec.dips || 0), incDips);
-        dayRec.attempts = Math.max(Number(dayRec.attempts || 0), incAtt);
+        dayRec.avgWr = Math.round((totW / Math.max(1, totA)) * 10) / 10;
+        dayRec.dips = totDips;
+        dayRec.attempts = totA;
+        dayRec.reports = clientEntries.length;
         existing.dailyWrHistory.sort((a, b) => String(a.date).localeCompare(String(b.date)));
         if (existing.dailyWrHistory.length > 14) {
           existing.dailyWrHistory = existing.dailyWrHistory.slice(-14);

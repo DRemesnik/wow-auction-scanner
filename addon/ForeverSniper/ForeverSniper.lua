@@ -6211,6 +6211,7 @@ if f.presetMenu then ApplyModernFonts(f.presetMenu) end
 
 SLASH_FOREVERSNIPER1 = "/fsniper"
 SLASH_FOREVERSNIPER2 = "/gbroker"
+SLASH_FOREVERSNIPER3 = "/fs"
 SlashCmdList["FOREVERSNIPER"] = ToggleSniperWindow
 
 SLASH_FOREVERSNIPERLOG1 = "/gblog"

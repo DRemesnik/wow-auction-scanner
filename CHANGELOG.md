@@ -4,6 +4,13 @@
 
 ---
 
+## [4.0.1.37] — 2026-12-06
+### Security, Reliability & Accuracy Hotfix (Sprint 1 P0)
+- **Безопасность (Stored & DOM XSS):** добавлена экранизация `<`, `>`, `&`, `\u2028`, `\u2029` (`_json_for_script`) для всех встроенных JSON-блоков в `dashboard.py`, добавлен `escHtml()` и валидация дат в JS вкладки `Игровой скан (LIVE)`, а в `worker.js` введён строгий allowlist символов для `salesByName`.
+- **Защита 90-дневной SQLite базы (`.github/workflows/scan.yml`):** строгая проверка кода возврата `git ls-remote` (при сетевой ошибке джоб останавливается вместо создания пустой БД и `push --force`), атомарная загрузка и валидация `live_telemetry.json`, добавлен `timeout-minutes: 15`.
+- **Надёжность Cloudflare Worker (`cloudflare-worker/worker.js`):** при сбое `KV.get` возвращается `503` вместо обнуления KV; селективное слияние полей (мгновенный `Ctrl+C` синк больше не затирает `winRate`/`attempts`/`dips`); `updatedAt` ограничен `<= nowSec`; честная взвешенная по попыткам агрегация `dailyWrHistory` с дедупликацией по `clientHash`/день.
+- **Аддон и лендинг:** зарегистрирован алиас `/fs` в `ForeverSniper.lua` (в дополнение к `/fsniper` и `/gbroker`), исправлена конвертация `vDrain` (`шт/ч → шт/м`), исправлен парсинг `updated_ts` и приоритет живого Worker на лендинге, добавлен `updatedAt` в `LIVE_ROWS`.
+
 ## [4.0.0.36] — 2026-12-06
 ### Major Release: Obsidian Glass Quant Terminal, Apple-Style Bilingual Product Site, Community Analytics & 8.4× DB Compaction
 - **Новый флагманский сайт-лендинг на главной (`/`):**

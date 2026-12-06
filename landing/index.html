@@ -778,7 +778,7 @@
             <div class="tc-bar" style="height:84%"></div>
           </div>
           <div class="tc-foot mono">
-            <span id="tcFootL">ForeverSniper v3.2.0</span>
+            <span id="tcFootL">ForeverSniper v4.0.1</span>
             <span id="tcFootR" style="color:var(--emerald);">● ACTIVE</span>
           </div>
         </aside>
@@ -958,7 +958,7 @@
         <div class="ob-step ob-reveal">
           <div class="ob-num mono">03</div>
           <div class="ob-title" data-i18n-html="ob3_t">Вставь в <code>/fs</code> в игре</div>
-          <div class="ob-desc" data-i18n-html="ob3_d">Открой <b>ForeverSniper v3.2.0</b> у аукциониста — радар со скоростью <code>120ms</code> сам подсветит просадку ниже лимита и покажет реальный сбыт.</div>
+          <div class="ob-desc" data-i18n-html="ob3_d">Открой <b>ForeverSniper v4.0.1</b> у аукциониста — радар со скоростью <code>120ms</code> сам подсветит просадку ниже лимита и покажет реальный сбыт.</div>
           <span class="ob-chip mono" data-i18n="ob3_c">0% Ban Risk · 100% ToS</span>
         </div>
       </div>
@@ -969,7 +969,7 @@
   <section class="climax-sec">
     <div class="wrap">
       <h2 data-i18n="climax_h2">Попробуй сам.</h2>
-      <p data-i18n="climax_p">Бесплатно и с открытым кодом. Открой живой терминал прямо в браузере или установи аддон ForeverSniper v3.2.0.</p>
+      <p data-i18n="climax_p">Бесплатно и с открытым кодом. Открой живой терминал прямо в браузере или установи аддон ForeverSniper v4.0.1.</p>
       <div class="hero-actions">
         <a class="btn-apple btn-apple-primary" data-i18n="cta_term" href="app/">Открыть живой терминал</a>
         <a class="btn-apple btn-apple-ghost" data-i18n="cta_addon" href="https://github.com/DRemesnik/wow-auction-scanner/releases/latest" target="_blank" rel="noopener">Скачать ForeverSniper v4.0.0</a>
@@ -1062,7 +1062,7 @@ const stData = [
     sub: 'Живой опрос стакана прямо в игре вместо часового лага обычных баз.',
     accent: '#38BDF8', glow: 'rgba(56,189,248,0.22)', rgb: [56, 189, 248],
     bars: [28, 44, 36, 72, 58, 88, 64, 96, 76, 84],
-    footL: 'ForeverSniper v3.2.0', footR: '● 120ms RTT'
+    footL: 'ForeverSniper v4.0.1', footR: '● 120ms RTT'
   },
   {
     label: 'СКОРОСТЬ ВЫКУПА (VDRAIN)', pill: '02 / 05', big: '213.5 шт/м',
@@ -1586,11 +1586,11 @@ if (scScreen && lb && lbImg) {
   window.addEventListener('keydown', e => { if (e.key === 'Escape') closeLightbox(); });
 }
 
-// Live Telemetry Hook (fetches real server pulse from gh-pages or Worker with silent fallback)
+// Live Telemetry Hook (Worker-first real-time fetch with gh-pages fallback; vDrain is units/hr -> /60 for pcs/m)
 (async function hydrateLiveTelemetry() {
   const urls = [
-    './live_telemetry.json',
-    'https://goblin-broker-telemetry.d-remesnik-au.workers.dev/live_telemetry.json'
+    'https://goblin-broker-telemetry.d-remesnik-au.workers.dev/live_telemetry.json',
+    './live_telemetry.json'
   ];
   for (const url of urls) {
     try {
@@ -1602,24 +1602,25 @@ if (scScreen && lb && lbImg) {
       if (!entries.length) continue;
 
       const count = entries.length;
-      let maxDrain = 0;
+      let maxDrainPerMin = 0;
       for (const it of entries) {
-        const vd = Number(it.vDrain || it.v_drain || it.drain_per_min || 0);
-        if (vd >= 1 && vd <= 450 && vd > maxDrain) maxDrain = vd;
+        const vdHr = Number(it.vDrain || it.v_drain || 0);
+        const vdMin = vdHr / 60;
+        if (vdMin >= 0.5 && vdMin <= 250 && vdMin > maxDrainPerMin) maxDrainPerMin = vdMin;
       }
-      const ts = Number(data.updated_at || data.ts || data.timestamp || 0);
-      const minsAgo = ts > 1e9 ? Math.max(1, Math.round((Date.now() / 1000 - ts) / 60)) : null;
+      const tsSec = Number(data.updated_ts) || (data.updated_at ? Math.floor(Date.parse(data.updated_at) / 1000) : 0) || Number(data.ts || 0);
+      const minsAgo = (Number.isFinite(tsSec) && tsSec > 1e9) ? Math.max(1, Math.round((Date.now() / 1000 - tsSec) / 60)) : null;
 
       liveTelemetryCache.count = count;
-      if (maxDrain >= 1) liveTelemetryCache.maxDrain = maxDrain;
+      if (maxDrainPerMin >= 0.5) liveTelemetryCache.maxDrain = maxDrainPerMin;
       liveTelemetryCache.minsAgo = minsAgo;
       updateLivePulseLanguage();
 
-      if (maxDrain > 213.5) {
+      if (maxDrainPerMin >= 1) {
         const bp = document.getElementById('bentoPeakVal');
         if (bp) {
-          bp.dataset.count = maxDrain.toFixed(1);
-          bp.textContent = maxDrain.toFixed(1) + I18N[currentLang].unit_pm;
+          bp.dataset.count = maxDrainPerMin.toFixed(1);
+          bp.textContent = maxDrainPerMin.toFixed(1) + I18N[currentLang].unit_pm;
         }
       }
       break;
@@ -1717,10 +1718,10 @@ const I18N = {
     ob2_d: 'Один клик копирует откалиброванные лимиты выкупа (<code>smart_cap</code>) сразу на 20 самых ликвидных позиций с максимальным <b>EV (з/ч)</b>.',
     ob2_c: '1-клик экспорт лимитов',
     ob3_t: 'Вставь в <code>/fs</code> в игре',
-    ob3_d: 'Открой <b>ForeverSniper v3.2.0</b> у аукциониста — радар со скоростью <code>120ms</code> сам подсветит просадку ниже лимита и покажет реальный сбыт.',
+    ob3_d: 'Открой <b>ForeverSniper v4.0.1</b> у аукциониста — радар со скоростью <code>120ms</code> сам подсветит просадку ниже лимита и покажет реальный сбыт.',
     ob3_c: '0% Ban Risk · 100% ToS',
     climax_h2: 'Попробуй сам.',
-    climax_p: 'Бесплатно и с открытым кодом. Открой живой терминал прямо в браузере или установи аддон ForeverSniper v3.2.0.',
+    climax_p: 'Бесплатно и с открытым кодом. Открой живой терминал прямо в браузере или установи аддон ForeverSniper v4.0.1.',
     footer_txt: 'Goblin Broker: Forever · Неофициальный некоммерческий фан-проект на базе Blizzard Game Data API. World of Warcraft and Blizzard Entertainment are trademarks of Blizzard Entertainment, Inc.',
     unit_pm: ' шт/м',
     live_items_tpl: (n) => `<b>${n}</b> LIVE-позиций`,
@@ -1776,10 +1777,10 @@ const I18N = {
     ob2_d: 'One click copies calibrated buyout caps (<code>smart_cap</code>) for the 20 most liquid high-<b>EV (g/hr)</b> items.',
     ob2_c: '1-click cap export',
     ob3_t: 'Paste into <code>/fs</code> in-game',
-    ob3_d: 'Open <b>ForeverSniper v3.2.0</b> at the auctioneer — the <code>120ms</code> radar highlights underpriced dips and real sell-through instantly.',
+    ob3_d: 'Open <b>ForeverSniper v4.0.1</b> at the auctioneer — the <code>120ms</code> radar highlights underpriced dips and real sell-through instantly.',
     ob3_c: '0% Ban Risk · 100% ToS',
     climax_h2: 'Try it yourself.',
-    climax_p: 'Free and open-source. Open the live terminal in your browser or install ForeverSniper v3.2.0.',
+    climax_p: 'Free and open-source. Open the live terminal in your browser or install ForeverSniper v4.0.1.',
     footer_txt: 'Goblin Broker: Forever · Unofficial non-commercial fan project powered by the Blizzard Game Data API. World of Warcraft and Blizzard Entertainment are trademarks of Blizzard Entertainment, Inc.',
     unit_pm: ' pcs/m',
     live_items_tpl: (n) => `<b>${n}</b> LIVE items`,
