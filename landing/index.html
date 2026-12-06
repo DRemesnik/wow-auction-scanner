@@ -74,6 +74,17 @@
     transition: color .16s ease;
   }
   .nav-links a:hover { color: #FFFFFF; }
+  .lang-switch {
+    display: inline-flex; align-items: center; padding: 2px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  .lang-btn {
+    border: none; background: transparent; color: var(--muted); cursor: pointer;
+    font-family: inherit; font-size: 11px; font-weight: 700; letter-spacing: 0.04em;
+    padding: 4px 9px; border-radius: 999px; transition: all .2s ease;
+  }
+  .lang-btn:hover { color: #FFFFFF; }
+  .lang-btn.active { background: #FFFFFF; color: #000000; }
   .pill-cta {
     display: inline-flex; align-items: center; justify-content: center; gap: 7px;
     padding: 6px 14px; border-radius: 999px; font-size: 12px; font-weight: 500;
@@ -581,13 +592,17 @@
     </a>
     <div class="nav-right">
       <nav class="nav-links">
-        <a href="#statement">Философия</a>
-        <a href="#showcase">Терминал</a>
-        <a href="#compare">Сравнение</a>
-        <a href="#bento">Цифры</a>
-        <a href="#onboarding">Старт</a>
+        <a href="#statement" data-i18n="nav_phil">Философия</a>
+        <a href="#showcase" data-i18n="nav_term">Терминал</a>
+        <a href="#compare" data-i18n="nav_cmp">Сравнение</a>
+        <a href="#bento" data-i18n="nav_nums">Цифры</a>
+        <a href="#onboarding" data-i18n="nav_start">Старт</a>
       </nav>
-      <a class="pill-cta" href="https://dremesnik.github.io/wow-auction-scanner/" target="_blank" rel="noopener">Открыть терминал</a>
+      <div class="lang-switch mono" role="group" aria-label="Language">
+        <button class="lang-btn active" data-lang="ru">RU</button>
+        <button class="lang-btn" data-lang="en">EN</button>
+      </div>
+      <a class="pill-cta" data-i18n="nav_cta" href="https://dremesnik.github.io/wow-auction-scanner/" target="_blank" rel="noopener">Открыть терминал</a>
     </div>
   </div>
 </header>
@@ -596,19 +611,19 @@
   <!-- ACT 1: APPLE PRODUCT HERO -->
   <section class="hero">
     <div class="wrap" style="width:100%;">
-      <div class="hero-kicker">Goblin Broker: Forever · EU Орда</div>
-      <h1>Квантовый терминал.<br />Для аукциона WoW.</h1>
-      <p class="hero-sub">
+      <div class="hero-kicker" data-i18n="hero_kicker">Goblin Broker: Forever · EU Орда</div>
+      <h1 data-i18n-html="hero_h1">Квантовый терминал.<br />Для аукциона WoW.</h1>
+      <p class="hero-sub" data-i18n="hero_sub">
         Миллисекундный радар в игре и 90-дневная аналитика в браузере. Реальные сделки в минуту, время сбыта и арбитраж — в одном стеклянном интерфейсе.
       </p>
       <div class="hero-actions">
-        <a class="btn-apple btn-apple-primary" href="https://dremesnik.github.io/wow-auction-scanner/" target="_blank" rel="noopener">Открыть живой терминал</a>
-        <a class="btn-apple btn-apple-ghost" href="https://github.com/DRemesnik/wow-auction-scanner/releases/latest" target="_blank" rel="noopener">Скачать ForeverSniper v3.2.0</a>
+        <a class="btn-apple btn-apple-primary" data-i18n="cta_term" href="https://dremesnik.github.io/wow-auction-scanner/" target="_blank" rel="noopener">Открыть живой терминал</a>
+        <a class="btn-apple btn-apple-ghost" data-i18n="cta_addon" href="https://github.com/DRemesnik/wow-auction-scanner/releases/latest" target="_blank" rel="noopener">Скачать ForeverSniper v3.2.0</a>
       </div>
 
       <div class="live-telemetry-bar mono" id="livePulsePill">
         <span class="kicker-dot"></span>
-        <span>EU Орда · House 113</span>
+        <span data-i18n="live_realm">EU Орда · House 113</span>
         <span class="live-sep">|</span>
         <span id="livePulseItems"><b>378</b> LIVE-позиций</span>
         <span class="live-sep">|</span>
@@ -634,13 +649,13 @@
     <div class="wrap">
       <div class="statement-grid">
         <div>
-          <div class="statement-kicker"><span class="kicker-dot"></span> LIVE TELEMETRY · EU ОРДА · HOUSE 113</div>
+          <div class="statement-kicker"><span class="kicker-dot"></span> <span data-i18n="st_kicker">LIVE TELEMETRY · EU ОРДА · HOUSE 113</span></div>
           <div class="statement-text" id="statementLines">
-            <span class="st-line lit" data-st="0">Обычные сайты показывают цену.</span>
-            <span class="st-line" data-st="1">Мы измеряем <span class="acc-c">скорость рынка</span> — до <span class="acc-e">213.5 шт/мин</span>.</span>
-            <span class="st-line" data-st="2">Видим <span class="acc-a">время жизни каждой просадки</span> в секундах.</span>
-            <span class="st-line" data-st="3">Отсекаем падающие ножи и <span class="acc-c">неликвидные ловушки</span>.</span>
-            <span class="st-line" data-st="4">И выдаём готовый <span class="acc-e">Топ-20 Watchlist</span> в один клик.</span>
+            <span class="st-line lit" data-st="0" data-i18n-html="st_l0">Обычные сайты показывают цену.</span>
+            <span class="st-line" data-st="1" data-i18n-html="st_l1">Мы измеряем <span class="acc-c">скорость рынка</span> — до <span class="acc-e">213.5 шт/мин</span>.</span>
+            <span class="st-line" data-st="2" data-i18n-html="st_l2">Видим <span class="acc-a">время жизни каждой просадки</span> в секундах.</span>
+            <span class="st-line" data-st="3" data-i18n-html="st_l3">Отсекаем падающие ножи и <span class="acc-c">неликвидные ловушки</span>.</span>
+            <span class="st-line" data-st="4" data-i18n-html="st_l4">И выдаём готовый <span class="acc-e">Топ-20 Watchlist</span> в один клик.</span>
           </div>
         </div>
 
@@ -698,29 +713,29 @@
               <span class="sc-badge-dot" id="scBadgeDot"></span>
               <span class="mono" id="scBadgeText">Макро-индекс · 8 секторов</span>
             </div>
-            <div class="sc-zoom-hint">🔍 Клик — увеличить в 1080p</div>
+            <div class="sc-zoom-hint" data-i18n="sc_zoom">🔍 Клик — увеличить в 1080p</div>
           </div>
         </div>
 
         <div class="showcase-tabs" id="scTabs">
           <button class="sc-tab active" data-sc="0">
-            <div class="sc-tab-k">01 · Макро</div>
-            <div class="sc-tab-t">Обзор рынка</div>
+            <div class="sc-tab-k" data-i18n="tab0_k">01 · Макро</div>
+            <div class="sc-tab-t" data-i18n="tab0_t">Обзор рынка</div>
             <div class="sc-tab-bar"><div class="sc-tab-fill" data-fill="0"></div></div>
           </button>
           <button class="sc-tab" data-sc="1">
-            <div class="sc-tab-k">02 · Сектора</div>
-            <div class="sc-tab-t">Карта рынка</div>
+            <div class="sc-tab-k" data-i18n="tab1_k">02 · Сектора</div>
+            <div class="sc-tab-t" data-i18n="tab1_t">Карта рынка</div>
             <div class="sc-tab-bar"><div class="sc-tab-fill" data-fill="1"></div></div>
           </button>
           <button class="sc-tab" data-sc="2">
-            <div class="sc-tab-k">03 · LIVE-Снайп</div>
-            <div class="sc-tab-t">Снайп-Центр</div>
+            <div class="sc-tab-k" data-i18n="tab2_k">03 · LIVE-Снайп</div>
+            <div class="sc-tab-t" data-i18n="tab2_t">Снайп-Центр</div>
             <div class="sc-tab-bar"><div class="sc-tab-fill" data-fill="2"></div></div>
           </button>
           <button class="sc-tab" data-sc="3">
-            <div class="sc-tab-k">04 · Крафт &amp; DE</div>
-            <div class="sc-tab-t">Профессии и P&amp;L</div>
+            <div class="sc-tab-k" data-i18n="tab3_k">04 · Крафт &amp; DE</div>
+            <div class="sc-tab-t" data-i18n="tab3_t">Профессии и P&amp;L</div>
             <div class="sc-tab-bar"><div class="sc-tab-fill" data-fill="3"></div></div>
           </button>
         </div>
@@ -732,18 +747,18 @@
   <section class="compare-sec" id="compare">
     <div class="wrap">
       <div class="compare-head">
-        <h2>Обычный взгляд.<br />Против квантового фильтра.</h2>
-        <p>Переключи режим и посмотри, как Goblin Broker отличает реальный снайп от ловушки на одном и том же лоте.</p>
+        <h2 data-i18n-html="cmp_h2">Обычный взгляд.<br />Против квантового фильтра.</h2>
+        <p data-i18n="cmp_p">Переключи режим и посмотри, как Goblin Broker отличает реальный снайп от ловушки на одном и том же лоте.</p>
       </div>
 
       <div class="compare-controls">
         <div class="seg-toggle" role="tablist" aria-label="Режим анализа">
-          <button class="seg-btn" id="modeStdBtn" data-mode="std">Обычный игрок</button>
+          <button class="seg-btn" id="modeStdBtn" data-mode="std" data-i18n="cmp_std">Обычный игрок</button>
           <button class="seg-btn active gb-mode" id="modeGbBtn" data-mode="gb">Goblin Broker v3.3</button>
         </div>
         <div class="scen-pills">
-          <button class="scen-pill active" data-scen="trap">Слиток легионита (−26%)</button>
-          <button class="scen-pill" data-scen="snipe">Луноткань (−18%)</button>
+          <button class="scen-pill active" data-scen="trap" data-i18n="scen_trap">Слиток легионита (−26%)</button>
+          <button class="scen-pill" data-scen="snipe" data-i18n="scen_snipe">Луноткань (−18%)</button>
         </div>
       </div>
 
@@ -786,35 +801,35 @@
   <section class="bento-sec" id="bento">
     <div class="wrap">
       <div class="bento-head">
-        <h2>Создан для скорости.<br />Проверен на живом сервере.</h2>
-        <p>Никакой магии и «интуиции» — только замеры из стакана EU Орда и математика.</p>
+        <h2 data-i18n-html="bento_h2">Создан для скорости.<br />Проверен на живом сервере.</h2>
+        <p data-i18n="bento_p">Никакой магии и «интуиции» — только замеры из стакана EU Орда и математика.</p>
       </div>
 
       <div class="bento-grid">
         <div class="bento-card span-7 bento-glow-c bento-reveal">
-          <div class="bento-lbl">ForeverSniper v3.2.0 · Внутриигровой радар</div>
+          <div class="bento-lbl" data-i18n="b1_l">ForeverSniper v3.2.0 · Внутриигровой радар</div>
           <div class="bento-big mono" style="color:var(--cyan);" data-count="120" data-suffix="ms">120ms</div>
-          <div class="bento-sub">Средний Scan RTT в игре и <b>12ms</b> реакция интерфейса. Замеряет реальный выкуп <code>vDrain</code>, стены +5%/+15% и WinRate в гонке.</div>
+          <div class="bento-sub" data-i18n-html="b1_s">Средний Scan RTT в игре и <b>12ms</b> реакция интерфейса. Замеряет реальный выкуп <code>vDrain</code>, стены +5%/+15% и WinRate в гонке.</div>
         </div>
         <div class="bento-card span-5 bento-glow-e bento-reveal">
-          <div class="bento-lbl">Реальный оборот · Пик на EU Орде</div>
+          <div class="bento-lbl" data-i18n="b2_l">Реальный оборот · Пик на EU Орде</div>
           <div class="bento-big mono" id="bentoPeakVal" style="color:var(--emerald);" data-count="213.5" data-decimals="1" data-suffix=" шт/м">213.5 шт/м</div>
-          <div class="bento-sub">Отделяет мгновенный сбыт (<code>⚡ ~12м</code>) от мёртвых лотов, которые висят сутками.</div>
+          <div class="bento-sub" data-i18n-html="b2_s">Отделяет мгновенный сбыт (<code>⚡ ~12м</code>) от мёртвых лотов, которые висят сутками.</div>
         </div>
         <div class="bento-card span-4 bento-glow-v bento-reveal">
-          <div class="bento-lbl">Экспоненциальное сжатие базы</div>
+          <div class="bento-lbl" data-i18n="b3_l">Экспоненциальное сжатие базы</div>
           <div class="bento-big mono" style="color:var(--violet);" data-count="8.4" data-decimals="1" data-suffix="×">8.4×</div>
-          <div class="bento-sub"><b>90 дней</b> истории (`1ч→4ч→6ч→1д`) в компактных <b>11.9 МБ</b>.</div>
+          <div class="bento-sub" data-i18n-html="b3_s"><b>90 дней</b> истории (<code>1ч→4ч→6ч→1д</code>) в компактных <b>11.9 МБ</b>.</div>
         </div>
         <div class="bento-card span-4 bento-glow-a bento-reveal">
-          <div class="bento-lbl">Арбитраж Крафт → Распыл (DE)</div>
+          <div class="bento-lbl" data-i18n="b4_l">Арбитраж Крафт → Распыл (DE)</div>
           <div class="bento-big mono" style="color:var(--amber);" data-count="39.4" data-decimals="1" data-prefix="+" data-suffix="%">+39.4%</div>
-          <div class="bento-sub">Точные таблицы распыла Classic WoW по живым P25 ценам пыли и осколков.</div>
+          <div class="bento-sub" data-i18n="b4_s">Точные таблицы распыла Classic WoW по живым P25 ценам пыли и осколков.</div>
         </div>
         <div class="bento-card span-4 bento-reveal">
-          <div class="bento-lbl">Полная безопасность аккаунта</div>
+          <div class="bento-lbl" data-i18n="b5_l">Полная безопасность аккаунта</div>
           <div class="bento-big mono" style="color:#FFFFFF;" data-count="0" data-suffix="%">0%</div>
-          <div class="bento-sub">Ноль автоматизации. 100% соответствие Blizzard EULA и ToS.</div>
+          <div class="bento-sub" data-i18n="b5_s">Ноль автоматизации. 100% соответствие Blizzard EULA и ToS.</div>
         </div>
       </div>
     </div>
@@ -824,28 +839,28 @@
   <section class="onboard-sec" id="onboarding">
     <div class="wrap">
       <div class="onboard-head">
-        <h2>От открытия до первой сделки.<br />За 60 секунд.</h2>
-        <p>Веб-терминал и внутриигровой аддон работают как единая система — без ручной настройки таблиц.</p>
+        <h2 data-i18n-html="ob_h2">От открытия до первой сделки.<br />За 60 секунд.</h2>
+        <p data-i18n="ob_p">Веб-терминал и внутриигровой аддон работают как единая система — без ручной настройки таблиц.</p>
       </div>
 
       <div class="onboard-grid">
         <div class="ob-step ob-reveal">
           <div class="ob-num mono">01</div>
-          <div class="ob-title">Открой «Снайп-Центр»</div>
-          <div class="ob-desc">Выбери готовую тактику — <b>🔥 LIVE-Просадки</b>, <b>⚡ Микро-Флип</b> или <b>📉 Дно 7д</b>. Лоты уже отсортированы по живому обороту и очищены от падающих ножей.</div>
-          <span class="ob-chip mono">Браузер · 0 регистраций</span>
+          <div class="ob-title" data-i18n="ob1_t">Открой «Снайп-Центр»</div>
+          <div class="ob-desc" data-i18n-html="ob1_d">Выбери готовую тактику — <b>🔥 LIVE-Просадки</b>, <b>⚡ Микро-Флип</b> или <b>📉 Дно 7д</b>. Лоты уже отсортированы по живому обороту и очищены от падающих ножей.</div>
+          <span class="ob-chip mono" data-i18n="ob1_c">Браузер · 0 регистраций</span>
         </div>
         <div class="ob-step ob-reveal">
           <div class="ob-num mono">02</div>
-          <div class="ob-title">Нажми «⚡ Топ-20 Watchlist»</div>
-          <div class="ob-desc">Один клик копирует откалиброванные лимиты выкупа (<code>smart_cap</code>) сразу на 20 самых ликвидных позиций с максимальным <b>EV (з/ч)</b>.</div>
-          <span class="ob-chip mono">1-клик экспорт лимитов</span>
+          <div class="ob-title" data-i18n="ob2_t">Нажми «⚡ Топ-20 Watchlist»</div>
+          <div class="ob-desc" data-i18n-html="ob2_d">Один клик копирует откалиброванные лимиты выкупа (<code>smart_cap</code>) сразу на 20 самых ликвидных позиций с максимальным <b>EV (з/ч)</b>.</div>
+          <span class="ob-chip mono" data-i18n="ob2_c">1-клик экспорт лимитов</span>
         </div>
         <div class="ob-step ob-reveal">
           <div class="ob-num mono">03</div>
-          <div class="ob-title">Вставь в <code>/fs</code> в игре</div>
-          <div class="ob-desc">Открой <b>ForeverSniper v3.2.0</b> у аукциониста — радар со скоростью <code>120ms</code> сам подсветит просадку ниже лимита и покажет реальный сбыт.</div>
-          <span class="ob-chip mono">0% Ban Risk · 100% ToS</span>
+          <div class="ob-title" data-i18n-html="ob3_t">Вставь в <code>/fs</code> в игре</div>
+          <div class="ob-desc" data-i18n-html="ob3_d">Открой <b>ForeverSniper v3.2.0</b> у аукциониста — радар со скоростью <code>120ms</code> сам подсветит просадку ниже лимита и покажет реальный сбыт.</div>
+          <span class="ob-chip mono" data-i18n="ob3_c">0% Ban Risk · 100% ToS</span>
         </div>
       </div>
     </div>
@@ -854,28 +869,17 @@
   <!-- ACT 5: APPLE CLIMAX CTA -->
   <section class="climax-sec">
     <div class="wrap">
-      <h2>Попробуй сам.</h2>
-      <p>Бесплатно и с открытым кодом. Открой живой терминал прямо в браузере или установи аддон ForeverSniper v3.2.0.</p>
+      <h2 data-i18n="climax_h2">Попробуй сам.</h2>
+      <p data-i18n="climax_p">Бесплатно и с открытым кодом. Открой живой терминал прямо в браузере или установи аддон ForeverSniper v3.2.0.</p>
       <div class="hero-actions">
-        <a class="btn-apple btn-apple-primary" href="https://dremesnik.github.io/wow-auction-scanner/" target="_blank" rel="noopener">Открыть живой терминал</a>
-        <a class="btn-apple btn-apple-ghost" href="https://github.com/DRemesnik/wow-auction-scanner/releases/latest" target="_blank" rel="noopener">Скачать ForeverSniper v3.2.0</a>
-      </div>
-
-      <div class="live-telemetry-bar mono" id="livePulsePill">
-        <span class="kicker-dot"></span>
-        <span>EU Орда · House 113</span>
-        <span class="live-sep">|</span>
-        <span id="livePulseItems"><b>378</b> LIVE-позиций</span>
-        <span class="live-sep">|</span>
-        <span id="livePulsePeak">пик <b>213.5 шт/м</b></span>
-        <span class="live-sep">|</span>
-        <span id="livePulseTime">обновляется каждый час</span>
+        <a class="btn-apple btn-apple-primary" data-i18n="cta_term" href="https://dremesnik.github.io/wow-auction-scanner/" target="_blank" rel="noopener">Открыть живой терминал</a>
+        <a class="btn-apple btn-apple-ghost" data-i18n="cta_addon" href="https://github.com/DRemesnik/wow-auction-scanner/releases/latest" target="_blank" rel="noopener">Скачать ForeverSniper v3.2.0</a>
       </div>
     </div>
   </section>
 </main>
 
-<footer>
+<footer data-i18n="footer_txt">
   Goblin Broker: Forever · Неофициальный некоммерческий фан-проект на базе Blizzard Game Data API. World of Warcraft and Blizzard Entertainment are trademarks of Blizzard Entertainment, Inc.
 </footer>
 
@@ -1469,21 +1473,16 @@ if (scScreen && lb && lbImg) {
       const ts = Number(data.updated_at || data.ts || data.timestamp || 0);
       const minsAgo = ts > 1e9 ? Math.max(1, Math.round((Date.now() / 1000 - ts) / 60)) : null;
 
-      const elItems = document.getElementById('livePulseItems');
-      const elPeak = document.getElementById('livePulsePeak');
-      const elTime = document.getElementById('livePulseTime');
-      if (elItems) elItems.innerHTML = `<b>${count}</b> LIVE-позиций`;
-      if (elPeak && maxDrain >= 1) elPeak.innerHTML = `пик <b>${maxDrain.toFixed(1)} шт/м</b>`;
-      if (elTime && minsAgo !== null) {
-        elTime.textContent = minsAgo < 60
-          ? `скан ${minsAgo} мин назад`
-          : `скан ${Math.round(minsAgo / 60)} ч назад`;
-      }
+      liveTelemetryCache.count = count;
+      if (maxDrain >= 1) liveTelemetryCache.maxDrain = maxDrain;
+      liveTelemetryCache.minsAgo = minsAgo;
+      updateLivePulseLanguage();
+
       if (maxDrain > 213.5) {
         const bp = document.getElementById('bentoPeakVal');
         if (bp) {
           bp.dataset.count = maxDrain.toFixed(1);
-          bp.textContent = maxDrain.toFixed(1) + ' шт/м';
+          bp.textContent = maxDrain.toFixed(1) + I18N[currentLang].unit_pm;
         }
       }
       break;
@@ -1529,6 +1528,301 @@ gsap.from('.ob-reveal', {
   y: 32, opacity: 0, duration: 0.7, stagger: 0.12, ease: 'power3.out',
   scrollTrigger: { trigger: '#onboarding', start: 'top 78%', once: true }
 });
+
+// =========================================================================
+// FULL BILINGUAL RU / EN ENGINE (Instant Switch + localStorage + ?lang=en)
+// =========================================================================
+const I18N = {
+  ru: {
+    page_title: 'Goblin Broker: Forever — Квантовый терминал аукциона WoW: Forever',
+    nav_phil: 'Философия', nav_term: 'Терминал', nav_cmp: 'Сравнение', nav_nums: 'Цифры', nav_start: 'Старт',
+    nav_cta: 'Открыть терминал',
+    hero_kicker: 'Goblin Broker: Forever · EU Орда',
+    hero_h1: 'Квантовый терминал.<br />Для аукциона WoW.',
+    hero_sub: 'Миллисекундный радар в игре и 90-дневная аналитика в браузере. Реальные сделки в минуту, время сбыта и арбитраж — в одном стеклянном интерфейсе.',
+    cta_term: 'Открыть живой терминал',
+    cta_addon: 'Скачать ForeverSniper v3.2.0',
+    live_realm: 'EU Орда · House 113',
+    st_kicker: 'LIVE TELEMETRY · EU ОРДА · HOUSE 113',
+    st_l0: 'Обычные сайты показывают цену.',
+    st_l1: 'Мы измеряем <span class="acc-c">скорость рынка</span> — до <span class="acc-e">213.5 шт/мин</span>.',
+    st_l2: 'Видим <span class="acc-a">время жизни каждой просадки</span> в секундах.',
+    st_l3: 'Отсекаем падающие ножи и <span class="acc-c">неликвидные ловушки</span>.',
+    st_l4: 'И выдаём готовый <span class="acc-e">Топ-20 Watchlist</span> в один клик.',
+    sc_zoom: '🔍 Клик — увеличить в 1080p',
+    tab0_k: '01 · Макро', tab0_t: 'Обзор рынка',
+    tab1_k: '02 · Сектора', tab1_t: 'Карта рынка',
+    tab2_k: '03 · LIVE-Снайп', tab2_t: 'Снайп-Центр',
+    tab3_k: '04 · Крафт & DE', tab3_t: 'Профессии и P&L',
+    cmp_h2: 'Обычный взгляд.<br />Против квантового фильтра.',
+    cmp_p: 'Переключи режим и посмотри, как Goblin Broker отличает реальный снайп от ловушки на одном и том же лоте.',
+    cmp_std: 'Обычный игрок',
+    scen_trap: 'Слиток легионита (−26%)',
+    scen_snipe: 'Луноткань (−18%)',
+    bento_h2: 'Создан для скорости.<br />Проверен на живом сервере.',
+    bento_p: 'Никакой магии и «интуиции» — только замеры из стакана EU Орда и математика.',
+    b1_l: 'ForeverSniper v3.2.0 · Внутриигровой радар',
+    b1_s: 'Средний Scan RTT в игре и <b>12ms</b> реакция интерфейса. Замеряет реальный выкуп <code>vDrain</code>, стены +5%/+15% и WinRate в гонке.',
+    b2_l: 'Реальный оборот · Пик на EU Орде',
+    b2_s: 'Отделяет мгновенный сбыт (<code>⚡ ~12м</code>) от мёртвых лотов, которые висят сутками.',
+    b3_l: 'Экспоненциальное сжатие базы',
+    b3_s: '<b>90 дней</b> истории (<code>1ч→4ч→6ч→1д</code>) в компактных <b>11.9 МБ</b>.',
+    b4_l: 'Арбитраж Крафт → Распыл (DE)',
+    b4_s: 'Точные таблицы распыла Classic WoW по живым P25 ценам пыли и осколков.',
+    b5_l: 'Полная безопасность аккаунта',
+    b5_s: 'Ноль автоматизации. 100% соответствие Blizzard EULA и ToS.',
+    ob_h2: 'От открытия до первой сделки.<br />За 60 секунд.',
+    ob_p: 'Веб-терминал и внутриигровой аддон работают как единая система — без ручной настройки таблиц.',
+    ob1_t: 'Открой «Снайп-Центр»',
+    ob1_d: 'Выбери готовую тактику — <b>🔥 LIVE-Просадки</b>, <b>⚡ Микро-Флип</b> или <b>📉 Дно 7д</b>. Лоты уже отсортированы по живому обороту и очищены от падающих ножей.',
+    ob1_c: 'Браузер · 0 регистраций',
+    ob2_t: 'Нажми «⚡ Топ-20 Watchlist»',
+    ob2_d: 'Один клик копирует откалиброванные лимиты выкупа (<code>smart_cap</code>) сразу на 20 самых ликвидных позиций с максимальным <b>EV (з/ч)</b>.',
+    ob2_c: '1-клик экспорт лимитов',
+    ob3_t: 'Вставь в <code>/fs</code> в игре',
+    ob3_d: 'Открой <b>ForeverSniper v3.2.0</b> у аукциониста — радар со скоростью <code>120ms</code> сам подсветит просадку ниже лимита и покажет реальный сбыт.',
+    ob3_c: '0% Ban Risk · 100% ToS',
+    climax_h2: 'Попробуй сам.',
+    climax_p: 'Бесплатно и с открытым кодом. Открой живой терминал прямо в браузере или установи аддон ForeverSniper v3.2.0.',
+    footer_txt: 'Goblin Broker: Forever · Неофициальный некоммерческий фан-проект на базе Blizzard Game Data API. World of Warcraft and Blizzard Entertainment are trademarks of Blizzard Entertainment, Inc.',
+    unit_pm: ' шт/м',
+    live_items_tpl: (n) => `<b>${n}</b> LIVE-позиций`,
+    live_peak_tpl: (v) => `пик <b>${v} шт/м</b>`,
+    live_time_default: 'обновляется каждый час',
+    live_time_min: (m) => `скан ${m} мин назад`,
+    live_time_hr: (h) => `скан ${h} ч назад`
+  },
+  en: {
+    page_title: 'Goblin Broker: Forever — Quantum Terminal for the WoW Auction House',
+    nav_phil: 'Philosophy', nav_term: 'Terminal', nav_cmp: 'Compare', nav_nums: 'Specs', nav_start: 'Start',
+    nav_cta: 'Open Terminal',
+    hero_kicker: 'Goblin Broker: Forever · EU Horde',
+    hero_h1: 'Quantum terminal.<br />Built for WoW AH.',
+    hero_sub: 'Millisecond in-game radar paired with 90-day browser analytics. Real units per minute, time-to-sell, and craft arbitrage — inside one glass interface.',
+    cta_term: 'Open Live Terminal',
+    cta_addon: 'Download ForeverSniper v3.2.0',
+    live_realm: 'EU Horde · House 113',
+    st_kicker: 'LIVE TELEMETRY · EU HORDE · HOUSE 113',
+    st_l0: 'Ordinary sites show price.',
+    st_l1: 'We measure <span class="acc-c">market velocity</span> — up to <span class="acc-e">213.5 pcs/min</span>.',
+    st_l2: 'We track <span class="acc-a">every dip’s lifespan</span> in seconds.',
+    st_l3: 'We filter out falling knives and <span class="acc-c">illiquid traps</span>.',
+    st_l4: 'And export a ready <span class="acc-e">Top-20 Watchlist</span> in one click.',
+    sc_zoom: '🔍 Click — zoom to 1080p',
+    tab0_k: '01 · Macro', tab0_t: 'Market Overview',
+    tab1_k: '02 · Sectors', tab1_t: 'Market Map',
+    tab2_k: '03 · LIVE Snipe', tab2_t: 'Snipe Center',
+    tab3_k: '04 · Craft & DE', tab3_t: 'Professions & P&L',
+    cmp_h2: 'Standard view.<br />Vs. quantum filter.',
+    cmp_p: 'Switch modes to see how Goblin Broker separates a real snipe from a capital trap on the exact same listing.',
+    cmp_std: 'Standard Player',
+    scen_trap: 'Legionite Bar (−26%)',
+    scen_snipe: 'Mooncloth (−18%)',
+    bento_h2: 'Built for speed.<br />Proven on a live realm.',
+    bento_p: 'Zero guesswork or “gut feeling” — pure EU Horde order-book telemetry and math.',
+    b1_l: 'ForeverSniper v3.2.0 · In-Game Radar',
+    b1_s: 'Average in-game Scan RTT with <b>12ms</b> UI response. Measures live buyout flow <code>vDrain</code>, +5%/+15% walls, and race WinRate.',
+    b2_l: 'Real Liquidity · Peak on EU Horde',
+    b2_s: 'Separates instant flips (<code>⚡ ~12m</code>) from dead listings that sit unsold for days.',
+    b3_l: 'Exponential DB Compaction',
+    b3_s: '<b>90 days</b> of history (<code>1h→4h→6h→1d</code>) packed into a compact <b>11.9 MB</b>.',
+    b4_l: 'Craft → Disenchant Arbitrage',
+    b4_s: 'Exact Classic WoW disenchant probability matrices priced on live P25 dust and shard values.',
+    b5_l: 'Zero Account Risk',
+    b5_s: 'Zero automation. 100% compliant with Blizzard EULA and AddOn ToS.',
+    ob_h2: 'From zero to first snipe.<br />In 60 seconds.',
+    ob_p: 'Web terminal and in-game addon work as one seamless system — no manual spreadsheets required.',
+    ob1_t: 'Open “Snipe Center”',
+    ob1_d: 'Pick a live playbook — <b>🔥 LIVE Dips</b>, <b>⚡ Micro-Flip</b>, or <b>📉 7d Bottom</b>. Listings are pre-sorted by real turnover and cleared of falling knives.',
+    ob1_c: 'Browser · Zero sign-up',
+    ob2_t: 'Click “⚡ Top-20 Watchlist”',
+    ob2_d: 'One click copies calibrated buyout caps (<code>smart_cap</code>) for the 20 most liquid high-<b>EV (g/hr)</b> items.',
+    ob2_c: '1-click cap export',
+    ob3_t: 'Paste into <code>/fs</code> in-game',
+    ob3_d: 'Open <b>ForeverSniper v3.2.0</b> at the auctioneer — the <code>120ms</code> radar highlights underpriced dips and real sell-through instantly.',
+    ob3_c: '0% Ban Risk · 100% ToS',
+    climax_h2: 'Try it yourself.',
+    climax_p: 'Free and open-source. Open the live terminal in your browser or install ForeverSniper v3.2.0.',
+    footer_txt: 'Goblin Broker: Forever · Unofficial non-commercial fan project powered by the Blizzard Game Data API. World of Warcraft and Blizzard Entertainment are trademarks of Blizzard Entertainment, Inc.',
+    unit_pm: ' pcs/m',
+    live_items_tpl: (n) => `<b>${n}</b> LIVE items`,
+    live_peak_tpl: (v) => `peak <b>${v} pcs/m</b>`,
+    live_time_default: 'updated hourly',
+    live_time_min: (m) => `scanned ${m}m ago`,
+    live_time_hr: (h) => `scanned ${h}h ago`
+  }
+};
+
+const stDataEN = [
+  { label: 'DATA LATENCY', big: '120ms', sub: 'Live in-game order-book scans instead of the 1-hour lag of ordinary AH websites.' },
+  { label: 'BUYOUT VELOCITY (VDRAIN)', big: '213.5 pcs/m', sub: 'Measures real unit turnover per minute — instantly see what sells out in 10 minutes.' },
+  { label: 'DIP LIFESPAN (TTL)', big: '18–45 sec', sub: 'Tracks median dip survival time and your real race WinRate against competing snipers.' },
+  { label: 'RISK FILTER', big: '−68% traps', sub: 'Automatic “⚠ Knife” guard blocks crashing trends and thick cancel-repost walls.' },
+  { label: 'ADDON EXPORT', big: 'Top-20', sub: 'Calibrated Watchlist buyout caps copy straight into ForeverSniper in one click.' }
+];
+const stDataRU = stData.map(d => ({ label: d.label, big: d.big, sub: d.sub }));
+
+const scMetaEN = [
+  { eye: '01 · Market Overview', title: 'The entire server pulse. On one screen.', desc: '7-day Price Index, market breadth, 12-sector capital rotation, and a compact trade dock with batch calculator right above the screener.', badge: 'Macro Index · 8 sectors' },
+  { eye: '02 · Market Map', title: '12 sectors. 184 items. One glance.', desc: 'Obsidian glass squarified treemap reveals where gold is flowing right now — click any tile to drill straight into its chart.', badge: '12 sectors · 184 liquid tiles' },
+  { eye: '03 · Snipe Center', title: 'Real pcs/m, dips, and Top-20 Watchlist.', desc: 'Sorted by live vDrain buyout flow, visual TTS liquidity bars, “⚠ Falling Knife” guard, and 1-click Watchlist export to ForeverSniper.', badge: 'EV (g/hr) + “⚠ Knife” Guard' },
+  { eye: '04 · Professions & P&L', title: 'Honest gold per day. Plus hidden disenchant EV.', desc: 'Realistic daily profit accounting for real sell-through and personal cooldowns, plus live Classic WoW Craft → Disenchant matrices.', badge: 'Transmute CDs + DE Matrix' }
+];
+const scMetaRU = scMeta.map(m => ({ eye: m.eye, title: m.title, desc: m.desc, badge: m.badge }));
+
+const cmpDataEN = {
+  trap: {
+    name: 'Legionite Bar · #251290',
+    sub: 'Live AH listing: −26% below yesterday’s median · 14 units in stack',
+    std: {
+      verdict: '🟢 LOOKS LIKE A −26% BARGAIN',
+      metrics: [
+        ['MIN AH PRICE', '−26% vs yesterday', '#34D399'],
+        ['SELL VELOCITY', 'Unknown', '#86868B'],
+        ['SELLER WALL', 'Hidden', '#86868B'],
+        ['PLAYER ACTION', 'Buy out all', '#F59E0B']
+      ],
+      quote: '“Whoa, 26% cheaper than yesterday! Better buy the whole stack right now and relist higher!”'
+    },
+    gb: {
+      verdict: '⚠ FALLING KNIFE · SKIP',
+      metrics: [
+        ['VELOCITY (VDRAIN)', '0.4 pcs/m', '#FB7185'],
+        ['+5% WALL', '48 listings', '#F59E0B'],
+        ['TIME-TO-SELL (TTS)', '> 18 hours', '#FB7185'],
+        ['EXPECTED OUTCOME', '−420g locked', '#FB7185']
+      ],
+      quote: '7d trend is crashing (−19%), the +5% seller wall is stacked, and buyouts have stalled. Standard players get trapped in dead stock — Goblin Broker flags “⚠ Knife” and protects your gold.'
+    }
+  },
+  snipe: {
+    name: 'Mooncloth · #14342',
+    sub: 'Live AH listing: −18% below P50 median · fast raid-night demand',
+    std: {
+      verdict: '⚪ “DISCOUNT TOO SMALL — PASS”',
+      metrics: [
+        ['MIN AH PRICE', '−18% vs median', '#CBD5E1'],
+        ['SELL VELOCITY', 'Unknown', '#86868B'],
+        ['COMPETITION', 'Unknown', '#86868B'],
+        ['PLAYER ACTION', 'Skip it', '#86868B']
+      ],
+      quote: '“Minus 18% minus the 5% AH cut... what if it doesn’t sell? I’ll wait for a 50% discount instead.”'
+    },
+    gb: {
+      verdict: '🔥 LIVE SNIPE · EV +148 g/hr',
+      metrics: [
+        ['VELOCITY (VDRAIN)', '14.2 pcs/m', '#34D399'],
+        ['TIME-TO-SELL (TTS)', '⚡ ~14 min', '#38BDF8'],
+        ['NET PROFIT (−5% AH)', '+11.4g / unit', '#34D399'],
+        ['SNIPER CAP', '≤ 63.3g', '#F59E0B']
+      ],
+      quote: 'High live buyout velocity and a thin +5% wall mean the batch clears in ~14 minutes. Goblin Broker computes the exact smart_cap and pushes it to your Top-20 Watchlist in one click.'
+    }
+  }
+};
+const cmpDataRU = JSON.parse(JSON.stringify(cmpData));
+
+let currentLang = 'ru';
+let liveTelemetryCache = { count: 378, maxDrain: 213.5, minsAgo: null };
+
+function updateLivePulseLanguage() {
+  const dict = I18N[currentLang];
+  const elItems = document.getElementById('livePulseItems');
+  const elPeak = document.getElementById('livePulsePeak');
+  const elTime = document.getElementById('livePulseTime');
+  if (elItems) elItems.innerHTML = dict.live_items_tpl(liveTelemetryCache.count);
+  if (elPeak) elPeak.innerHTML = dict.live_peak_tpl(liveTelemetryCache.maxDrain.toFixed(1));
+  if (elTime) {
+    if (liveTelemetryCache.minsAgo === null) elTime.textContent = dict.live_time_default;
+    else if (liveTelemetryCache.minsAgo < 60) elTime.textContent = dict.live_time_min(liveTelemetryCache.minsAgo);
+    else elTime.textContent = dict.live_time_hr(Math.round(liveTelemetryCache.minsAgo / 60));
+  }
+}
+
+function applyLang(lang) {
+  currentLang = (lang === 'en') ? 'en' : 'ru';
+  const dict = I18N[currentLang];
+  document.documentElement.lang = currentLang;
+  document.title = dict.page_title;
+
+  document.querySelectorAll('.lang-btn[data-lang]').forEach(b => {
+    b.classList.toggle('active', b.dataset.lang === currentLang);
+  });
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const k = el.getAttribute('data-i18n');
+    if (dict[k] !== undefined) el.textContent = dict[k];
+  });
+  document.querySelectorAll('[data-i18n-html]').forEach(el => {
+    const k = el.getAttribute('data-i18n-html');
+    if (dict[k] !== undefined) el.innerHTML = dict[k];
+  });
+
+  // Update Bento peak suffix & text
+  const bp = document.getElementById('bentoPeakVal');
+  if (bp) {
+    bp.dataset.suffix = dict.unit_pm;
+    bp.textContent = (bp.dataset.count || '213.5') + dict.unit_pm;
+  }
+
+  // Update dynamic arrays (Statement, Showcase, Compare)
+  const stSrc = currentLang === 'en' ? stDataEN : stDataRU;
+  stData.forEach((d, i) => { d.label = stSrc[i].label; d.big = stSrc[i].big; d.sub = stSrc[i].sub; });
+  if (tcCard) delete tcCard.dataset.inited;
+  setStatementStep(activeStIdx);
+
+  const scSrc = currentLang === 'en' ? scMetaEN : scMetaRU;
+  scMeta.forEach((m, i) => { m.eye = scSrc[i].eye; m.title = scSrc[i].title; m.desc = scSrc[i].desc; m.badge = scSrc[i].badge; });
+  const prevIdx = currentScIdx < 0 ? 0 : currentScIdx;
+  currentScIdx = -1;
+  syncShowcaseHeader(prevIdx, false);
+
+  const cmpSrc = currentLang === 'en' ? cmpDataEN : cmpDataRU;
+  ['trap', 'snipe'].forEach(key => {
+    cmpData[key].name = cmpSrc[key].name;
+    cmpData[key].sub = cmpSrc[key].sub;
+    ['std', 'gb'].forEach(mode => {
+      cmpData[key][mode].verdict = cmpSrc[key][mode].verdict;
+      cmpData[key][mode].metrics = cmpSrc[key][mode].metrics;
+      cmpData[key][mode].quote = cmpSrc[key][mode].quote;
+    });
+  });
+  renderCompare(false);
+  updateLivePulseLanguage();
+
+  try { localStorage.setItem('gb_promo_lang', currentLang); } catch (_) {}
+}
+
+document.querySelectorAll('.lang-btn[data-lang]').forEach(btn => {
+  btn.addEventListener('click', () => applyLang(btn.dataset.lang));
+});
+
+// Hook live telemetry updates into liveTelemetryCache so language toggles preserve live numbers
+(function syncLiveTelemetryLang() {
+  const origObserver = new MutationObserver(() => {
+    const itEl = document.getElementById('livePulseItems');
+    const pkEl = document.getElementById('livePulsePeak');
+    if (itEl) {
+      const m = itEl.textContent.match(/\d+/);
+      if (m) liveTelemetryCache.count = Number(m[0]);
+    }
+    if (pkEl) {
+      const m = pkEl.textContent.match(/\d+(\.\d+)?/);
+      if (m) liveTelemetryCache.maxDrain = Number(m[0]);
+    }
+  });
+  const pill = document.getElementById('livePulsePill');
+  if (pill) origObserver.observe(pill, { childList: true, subtree: true });
+})();
+
+// Initialize language from ?lang= query param or saved localStorage preference
+(function initLang() {
+  const params = new URLSearchParams(window.location.search);
+  const qLang = (params.get('lang') || '').toLowerCase();
+  let saved = '';
+  try { saved = localStorage.getItem('gb_promo_lang') || ''; } catch (_) {}
+  const initial = (qLang === 'en' || qLang === 'ru') ? qLang : (saved === 'en' ? 'en' : 'ru');
+  if (initial === 'en') applyLang('en');
+})();
 </script>
 </body>
 </html>
