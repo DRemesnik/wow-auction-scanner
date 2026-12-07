@@ -140,13 +140,8 @@
   }
   .hero-tilt {
     transform-style: preserve-3d;
-    cursor: grab;
-    touch-action: pan-y;
-    user-select: none;
-    -webkit-user-select: none;
     will-change: transform;
   }
-  .hero-tilt.dragging { cursor: grabbing; }
   .display-bezel {
     position: relative; border-radius: 20px; padding: 10px;
     background: linear-gradient(180deg, rgba(255,255,255,0.16), rgba(255,255,255,0.04) 40%, rgba(255,255,255,0.09));
@@ -766,13 +761,12 @@
         <span id="livePulseTime">обновляется каждый час</span>
       </div>
 
-      <div class="hero-stage-3d">
+      <div class="hero-stage-3d" id="heroStage3d">
         <div class="hero-tilt" id="heroTilt">
           <div class="display-bezel" id="heroBezel">
             <div class="display-screen">
               <img src="assets/ui_overview.png" alt="Goblin Broker: Forever — Обзор рынка v4.0" />
               <div class="hero-glare" id="heroGlare"></div>
-              <div class="hero-drag-hint mono" id="heroDragHint" data-i18n="hero_drag_hint">↔ Потяни, чтобы повернуть 3D</div>
             </div>
           </div>
         </div>
@@ -1196,67 +1190,47 @@ function setStatementStep(idx) {
   }
 }
 
-// Act 1b: Interactive 3D Drag-to-Rotate on Hero Display (±16° X/Y + elastic spring-back + glass glare)
-(function initHero3DDrag() {
+// Act 1b: Smooth 3D Hover Parallax on Hero Display (±10° X/Y + glass glare, no click required)
+(function initHeroHoverParallax() {
+  const stage = document.getElementById('heroStage3d');
   const tilt = document.getElementById('heroTilt');
   const glare = document.getElementById('heroGlare');
   const bezel = document.getElementById('heroBezel');
-  const hint = document.getElementById('heroDragHint');
-  if (!tilt) return;
+  if (!stage || !tilt) return;
 
-  let dragging = false, startX = 0, startY = 0, curRX = 0, curRY = 0;
-  const MAX_DEG = 16;
-
-  function applyTilt(rx, ry, active) {
-    curRX = rx; curRY = ry;
+  const MAX_DEG = 10;
+  function setParallax(nx, ny, active) {
+    const ry = nx * MAX_DEG;
+    const rx = -ny * MAX_DEG;
     gsap.to(tilt, {
       rotateX: rx, rotateY: ry,
-      scale: active ? 1.012 : 1.0,
-      duration: active ? 0.14 : 0.9,
-      ease: active ? 'power2.out' : 'elastic.out(1, 0.55)',
+      duration: active ? 0.32 : 0.75,
+      ease: active ? 'power2.out' : 'power3.out',
       overwrite: true
     });
     if (glare) {
-      const gx = 50 + (ry / MAX_DEG) * 38;
-      const gy = 30 - (rx / MAX_DEG) * 34;
-      const mag = Math.min(1, Math.hypot(rx, ry) / MAX_DEG);
+      const gx = 50 + nx * 36;
+      const gy = 30 + ny * 32;
+      const mag = Math.min(1, Math.hypot(nx, ny));
       glare.style.setProperty('--gx', gx.toFixed(1) + '%');
       glare.style.setProperty('--gy', gy.toFixed(1) + '%');
-      glare.style.setProperty('--go', active ? (0.14 + mag * 0.24).toFixed(2) : '0.08');
+      glare.style.setProperty('--go', active ? (0.12 + mag * 0.20).toFixed(2) : '0.08');
     }
     if (bezel) {
       const sx = Math.round(-ry * 2.2);
       const sy = Math.round(40 + rx * 1.6);
-      bezel.style.boxShadow = `${sx}px ${sy}px 120px rgba(0,0,0,0.92), 0 0 90px rgba(56,189,248,${active ? '0.22' : '0.14'}), inset 0 1px 0 rgba(255,255,255,0.28)`;
+      bezel.style.boxShadow = `${sx}px ${sy}px 120px rgba(0,0,0,0.92), 0 0 90px rgba(56,189,248,${active ? '0.20' : '0.14'}), inset 0 1px 0 rgba(255,255,255,0.28)`;
     }
   }
 
-  tilt.addEventListener('pointerdown', e => {
-    dragging = true;
-    startX = e.clientX;
-    startY = e.clientY;
-    tilt.classList.add('dragging');
-    if (hint) hint.classList.add('interacted');
-    try { tilt.setPointerCapture(e.pointerId); } catch (_) {}
+  stage.addEventListener('pointermove', e => {
+    if (e.pointerType === 'touch') return;
+    const r = stage.getBoundingClientRect();
+    const nx = Math.max(-1, Math.min(1, ((e.clientX - r.left) / r.width) * 2 - 1));
+    const ny = Math.max(-1, Math.min(1, ((e.clientY - r.top) / r.height) * 2 - 1));
+    setParallax(nx, ny, true);
   });
-
-  tilt.addEventListener('pointermove', e => {
-    if (!dragging) return;
-    const dx = e.clientX - startX;
-    const dy = e.clientY - startY;
-    const ry = Math.max(-MAX_DEG, Math.min(MAX_DEG, dx * 0.085));
-    const rx = Math.max(-MAX_DEG, Math.min(MAX_DEG, -dy * 0.085));
-    applyTilt(rx, ry, true);
-  });
-
-  function endDrag() {
-    if (!dragging) return;
-    dragging = false;
-    tilt.classList.remove('dragging');
-    applyTilt(0, 0, false);
-  }
-  tilt.addEventListener('pointerup', endDrag);
-  tilt.addEventListener('pointercancel', endDrag);
+  stage.addEventListener('pointerleave', () => setParallax(0, 0, false));
 })();
 
 let statementST = null;
