@@ -112,11 +112,20 @@
      ACT 1: APPLE AIRPODS PRO MONUMENTAL PRODUCT HERO
      ========================================================================= */
   .hero {
-    min-height: 112vh; padding: 116px 0 80px;
+    min-height: 112vh; padding: 116px 0 88px;
     display: flex; flex-direction: column; align-items: center; text-align: center;
     position: relative;
-    background: radial-gradient(920px 540px at 50% 42%, rgba(56, 189, 248, 0.13), transparent 72%);
+    background:
+      radial-gradient(620px 420px at 28% 58%, rgba(56, 189, 248, 0.14), transparent 72%),
+      radial-gradient(620px 420px at 74% 62%, rgba(52, 211, 153, 0.12), transparent 72%);
   }
+  #heroPulseCanvas {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 68%; width: 100%;
+    pointer-events: none; z-index: 0; opacity: 0.72;
+    -webkit-mask-image: radial-gradient(ellipse 88% 78% at 50% 58%, #000 32%, transparent 100%);
+    mask-image: radial-gradient(ellipse 88% 78% at 50% 58%, #000 32%, transparent 100%);
+  }
+  .hero > .wrap { position: relative; z-index: 2; }
   .hero-kicker {
     font-size: 14px; font-weight: 600; letter-spacing: 0.02em; color: var(--cyan);
     margin-bottom: 12px;
@@ -135,18 +144,15 @@
 
   /* Floating Apple Hardware/Display Bezel holding REAL Product UI */
   .hero-stage-3d {
+    position: relative;
     width: 100%; max-width: 1120px; margin: 54px auto 0;
     perspective: 1600px;
   }
   .hero-tilt {
+    position: relative;
     transform-style: preserve-3d;
-    cursor: grab;
-    touch-action: pan-y;
-    user-select: none;
-    -webkit-user-select: none;
     will-change: transform;
   }
-  .hero-tilt.dragging { cursor: grabbing; }
   .display-bezel {
     position: relative; border-radius: 20px; padding: 10px;
     background: linear-gradient(180deg, rgba(255,255,255,0.16), rgba(255,255,255,0.04) 40%, rgba(255,255,255,0.09));
@@ -155,6 +161,7 @@
       0 0 90px rgba(56, 189, 248, 0.14),
       inset 0 1px 0 rgba(255, 255, 255, 0.28);
     transform-origin: center top;
+    transform-style: preserve-3d;
     will-change: transform;
   }
   .display-screen {
@@ -173,31 +180,40 @@
     mix-blend-mode: screen;
     transition: opacity 0.25s ease;
   }
-  .hero-drag-hint {
-    position: absolute; bottom: 14px; right: 16px; z-index: 6;
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 6px 12px; border-radius: 999px;
-    font-size: 11px; font-weight: 600; color: rgba(245, 245, 247, 0.88);
-    background: rgba(8, 11, 18, 0.74);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-    pointer-events: none;
-    transition: opacity 0.45s ease, transform 0.45s ease;
+
+  /* Spatial 3D Floating Glass KPI Widgets over Hero Bezel */
+  .hero-float {
+    position: absolute; z-index: 12; pointer-events: none;
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 14px; border-radius: 15px; text-align: left;
+    background: linear-gradient(155deg, rgba(18, 24, 36, 0.84), rgba(8, 11, 18, 0.92));
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    box-shadow: 0 22px 50px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    will-change: transform;
   }
-  .hero-drag-hint.interacted { opacity: 0; transform: translateY(6px); }
+  .hf-tl { top: -18px; left: -24px; transform: translateZ(48px); }
+  .hf-tr { top: 24px; right: -26px; transform: translateZ(56px); }
+  .hf-br { bottom: 26px; right: -20px; transform: translateZ(44px); }
+  .hf-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .hf-k { font-size: 10px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); }
+  .hf-v { font-size: 15px; font-weight: 700; color: #FFFFFF; line-height: 1.15; margin-top: 2px; }
 
   /* =========================================================================
      ACT 2: APPLE STATEMENT + KINETIC TELEMETRY WAVE & LIVE METRIC CARD
      ========================================================================= */
   .statement-sec {
-    position: relative; overflow: hidden;
-    padding: 40px 0 40px;
+    position: relative;
+    min-height: 148vh;
+    padding: 40px 0 60px;
     background: #000000;
   }
   .statement-pin {
-    min-height: 92vh;
+    position: sticky; top: 52px;
+    min-height: calc(100vh - 52px);
     display: flex; align-items: center;
-    position: relative;
+    overflow: hidden;
   }
   #pulseCanvas {
     position: absolute; inset: 0; width: 100%; height: 100%;
@@ -609,7 +625,9 @@
 
   @media (max-width: 960px) {
     .span-7, .span-5, .span-4 { grid-column: span 12; }
-    .statement-pin { min-height: auto; padding: 64px 0; }
+    .hero-float { display: none; }
+    .statement-sec { min-height: auto; padding: 0; }
+    .statement-pin { position: static; min-height: auto; padding: 64px 0; }
     .statement-grid { grid-template-columns: 1fr; gap: 28px; }
     .showcase-pin { min-height: auto; }
     .showcase-tabs { grid-template-columns: repeat(2, 1fr); gap: 10px; }
@@ -744,6 +762,7 @@
 <main id="top">
   <!-- ACT 1: APPLE PRODUCT HERO -->
   <section class="hero">
+    <canvas id="heroPulseCanvas" aria-hidden="true"></canvas>
     <div class="wrap" style="width:100%;">
       <div class="hero-kicker" data-i18n="hero_kicker">Goblin Broker: Forever · EU Орда</div>
       <h1 data-i18n-html="hero_h1">Квантовый терминал.<br />Для аукциона WoW.</h1>
@@ -766,13 +785,36 @@
         <span id="livePulseTime">обновляется каждый час</span>
       </div>
 
-      <div class="hero-stage-3d">
+      <div class="hero-stage-3d" id="heroStage3d">
         <div class="hero-tilt" id="heroTilt">
           <div class="display-bezel" id="heroBezel">
             <div class="display-screen">
               <img src="assets/ui_overview.png" alt="Goblin Broker: Forever — Обзор рынка v4.0" />
               <div class="hero-glare" id="heroGlare"></div>
-              <div class="hero-drag-hint mono" id="heroDragHint" data-i18n="hero_drag_hint">↔ Потяни, чтобы повернуть 3D</div>
+            </div>
+          </div>
+
+          <div class="hero-float hf-tl" data-depth="1.35">
+            <span class="hf-dot" style="background:var(--cyan);box-shadow:0 0 12px var(--cyan);"></span>
+            <div>
+              <div class="hf-k" data-i18n="hf1_k">РАДАР В ИГРЕ</div>
+              <div class="hf-v mono" style="color:var(--cyan);">120ms RTT</div>
+            </div>
+          </div>
+
+          <div class="hero-float hf-tr" data-depth="1.55">
+            <span class="hf-dot" style="background:var(--amber);box-shadow:0 0 12px var(--amber);"></span>
+            <div>
+              <div class="hf-k" data-i18n="hf2_k">LIVE-СНАЙП −18%</div>
+              <div class="hf-v mono" style="color:var(--amber);" data-i18n="hf2_v">EV +148 з/ч</div>
+            </div>
+          </div>
+
+          <div class="hero-float hf-br" data-depth="1.25">
+            <span class="hf-dot" style="background:var(--emerald);box-shadow:0 0 12px var(--emerald);"></span>
+            <div>
+              <div class="hf-k" data-i18n="hf3_k">РЕАЛЬНЫЙ ВЫКУП</div>
+              <div class="hf-v mono" id="heroFloatPeak" style="color:var(--emerald);">107.2 шт/м</div>
             </div>
           </div>
         </div>
@@ -1196,93 +1238,146 @@ function setStatementStep(idx) {
   }
 }
 
-// Act 1b: Interactive 3D Drag-to-Rotate on Hero Display (±16° X/Y + elastic spring-back + glass glare)
-(function initHero3DDrag() {
+// Act 1b: Smooth Magnetic 3D Hover Parallax on Hero Display + Floating KPI Widgets (no click required)
+(function initHeroHoverParallax() {
+  const stage = document.getElementById('heroStage3d');
   const tilt = document.getElementById('heroTilt');
   const glare = document.getElementById('heroGlare');
   const bezel = document.getElementById('heroBezel');
-  const hint = document.getElementById('heroDragHint');
-  if (!tilt) return;
+  const floats = Array.from(document.querySelectorAll('.hero-float'));
+  if (!stage || !tilt) return;
 
-  let dragging = false, startX = 0, startY = 0, curRX = 0, curRY = 0;
-  const MAX_DEG = 16;
-
-  function applyTilt(rx, ry, active) {
-    curRX = rx; curRY = ry;
+  const MAX_DEG = 10;
+  function setParallax(nx, ny, active) {
+    const ry = nx * MAX_DEG;
+    const rx = -ny * MAX_DEG;
     gsap.to(tilt, {
       rotateX: rx, rotateY: ry,
-      scale: active ? 1.012 : 1.0,
-      duration: active ? 0.14 : 0.9,
-      ease: active ? 'power2.out' : 'elastic.out(1, 0.55)',
+      duration: active ? 0.35 : 0.8,
+      ease: active ? 'power2.out' : 'power3.out',
       overwrite: true
     });
+    floats.forEach(el => {
+      const depth = Number(el.dataset.depth || 1.3);
+      gsap.to(el, {
+        x: nx * 16 * depth,
+        y: ny * 12 * depth,
+        duration: active ? 0.38 : 0.85,
+        ease: 'power2.out',
+        overwrite: true
+      });
+    });
     if (glare) {
-      const gx = 50 + (ry / MAX_DEG) * 38;
-      const gy = 30 - (rx / MAX_DEG) * 34;
-      const mag = Math.min(1, Math.hypot(rx, ry) / MAX_DEG);
+      const gx = 50 + nx * 36;
+      const gy = 30 + ny * 32;
+      const mag = Math.min(1, Math.hypot(nx, ny));
       glare.style.setProperty('--gx', gx.toFixed(1) + '%');
       glare.style.setProperty('--gy', gy.toFixed(1) + '%');
-      glare.style.setProperty('--go', active ? (0.14 + mag * 0.24).toFixed(2) : '0.08');
+      glare.style.setProperty('--go', active ? (0.12 + mag * 0.20).toFixed(2) : '0.08');
     }
     if (bezel) {
-      const sx = Math.round(-ry * 2.2);
-      const sy = Math.round(40 + rx * 1.6);
-      bezel.style.boxShadow = `${sx}px ${sy}px 120px rgba(0,0,0,0.92), 0 0 90px rgba(56,189,248,${active ? '0.22' : '0.14'}), inset 0 1px 0 rgba(255,255,255,0.28)`;
+      const sx = Math.round(-ry * 2.4);
+      const sy = Math.round(40 + rx * 1.8);
+      bezel.style.boxShadow = `${sx}px ${sy}px 120px rgba(0,0,0,0.92), 0 0 90px rgba(56,189,248,${active ? '0.20' : '0.14'}), inset 0 1px 0 rgba(255,255,255,0.28)`;
     }
   }
 
-  tilt.addEventListener('pointerdown', e => {
-    dragging = true;
-    startX = e.clientX;
-    startY = e.clientY;
-    tilt.classList.add('dragging');
-    if (hint) hint.classList.add('interacted');
-    try { tilt.setPointerCapture(e.pointerId); } catch (_) {}
+  stage.addEventListener('pointermove', e => {
+    if (e.pointerType === 'touch') return;
+    const r = stage.getBoundingClientRect();
+    const nx = Math.max(-1, Math.min(1, ((e.clientX - r.left) / r.width) * 2 - 1));
+    const ny = Math.max(-1, Math.min(1, ((e.clientY - r.top) / r.height) * 2 - 1));
+    setParallax(nx, ny, true);
   });
+  stage.addEventListener('pointerleave', () => setParallax(0, 0, false));
+})();
 
-  tilt.addEventListener('pointermove', e => {
-    if (!dragging) return;
-    const dx = e.clientX - startX;
-    const dy = e.clientY - startY;
-    const ry = Math.max(-MAX_DEG, Math.min(MAX_DEG, dx * 0.085));
-    const rx = Math.max(-MAX_DEG, Math.min(MAX_DEG, -dy * 0.085));
-    applyTilt(rx, ry, true);
-  });
+// Hero Background Kinetic Telemetry Wave Canvas (matches Act 2 visual language)
+(function initHeroPulseWave() {
+  const canvas = document.getElementById('heroPulseCanvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  let w = 0, h = 0, visible = true, t = 0;
 
-  function endDrag() {
-    if (!dragging) return;
-    dragging = false;
-    tilt.classList.remove('dragging');
-    applyTilt(0, 0, false);
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    w = canvas.clientWidth || window.innerWidth;
+    h = canvas.clientHeight || 520;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
-  tilt.addEventListener('pointerup', endDrag);
-  tilt.addEventListener('pointercancel', endDrag);
+  resize();
+  window.addEventListener('resize', resize);
+
+  const io = new IntersectionObserver(entries => {
+    visible = entries[0] && entries[0].isIntersecting;
+  }, { rootMargin: '120px' });
+  io.observe(canvas);
+
+  function draw() {
+    requestAnimationFrame(draw);
+    if (!visible) return;
+    t += 0.014;
+    ctx.clearRect(0, 0, w, h);
+    ctx.globalCompositeOperation = 'lighter';
+
+    const ribbons = [
+      { amp: 46, freq: 0.0024, speed: 0.9,  col: 'rgba(56, 189, 248, 0.22)', lw: 2.0, yOff: -24 },
+      { amp: 34, freq: 0.0038, speed: -1.1, col: 'rgba(52, 211, 153, 0.17)', lw: 1.5, yOff: 18 },
+      { amp: 58, freq: 0.0017, speed: 0.65, col: 'rgba(56, 189, 248, 0.11)', lw: 1.2, yOff: 0 }
+    ];
+    ribbons.forEach((rb, ri) => {
+      ctx.beginPath();
+      const baseY = h * 0.56 + rb.yOff;
+      for (let x = 0; x <= w; x += 14) {
+        const env = Math.sin((x / w) * Math.PI);
+        const y = baseY
+          + Math.sin(x * rb.freq + t * rb.speed + ri * 1.6) * rb.amp * env
+          + Math.cos(x * rb.freq * 1.7 - t * 0.7) * (rb.amp * 0.28) * env;
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = rb.col;
+      ctx.lineWidth = rb.lw;
+      ctx.stroke();
+    });
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  requestAnimationFrame(draw);
 })();
 
 let statementST = null;
 stLines.forEach((el, i) => el.addEventListener('click', () => {
   if (statementST) {
     const targetY = statementST.start + (statementST.end - statementST.start) * ((i + 0.5) / stData.length);
-    smoothScrollTo(targetY, { duration: 0.7 });
+    smoothScrollTo(targetY, { duration: 0.65 });
   } else {
     setStatementStep(i);
   }
 }));
 setStatementStep(0);
 
+// Act 2: Soft Sticky Manifesto with gentle vertical parallax drift (+36px -> -36px, no hard lock)
 const stMM = gsap.matchMedia();
 stMM.add('(min-width: 961px)', () => {
   statementST = ScrollTrigger.create({
     trigger: '#statement',
-    start: 'top top',
-    end: '+=1300',
-    pin: '#statementPin',
-    scrub: 0.45,
+    start: 'top 18%',
+    end: 'bottom 82%',
+    scrub: 0.4,
     onUpdate: self => {
       const idx = Math.min(stData.length - 1, Math.floor(self.progress * stData.length));
       setStatementStep(idx);
     }
   });
+  gsap.fromTo('#statement .statement-grid',
+    { y: 36 },
+    {
+      y: -36, ease: 'none',
+      scrollTrigger: { trigger: '#statement', start: 'top bottom', end: 'bottom top', scrub: 0.4 }
+    }
+  );
 });
 stMM.add('(max-width: 960px)', () => {
   statementST = null;
@@ -1810,7 +1905,10 @@ const I18N = {
     cta_term: 'Открыть живой терминал',
     cta_addon: 'Скачать ForeverSniper v4.0.0',
     live_realm: 'EU Орда · House 113',
-    hero_drag_hint: '↔ Потяни, чтобы повернуть 3D',
+    hf1_k: 'РАДАР В ИГРЕ',
+    hf2_k: 'LIVE-СНАЙП −18%',
+    hf2_v: 'EV +148 з/ч',
+    hf3_k: 'РЕАЛЬНЫЙ ВЫКУП',
     st_kicker: 'LIVE TELEMETRY · EU ОРДА · HOUSE 113',
     st_l0: 'Обычные сайты показывают цену.',
     st_l1: 'Мы измеряем <span class="acc-c">скорость рынка</span> — до <span class="acc-e">213.5 шт/мин</span>.',
@@ -1870,7 +1968,10 @@ const I18N = {
     cta_term: 'Open Live Terminal',
     cta_addon: 'Download ForeverSniper v4.0.0',
     live_realm: 'EU Horde · House 113',
-    hero_drag_hint: '↔ Drag to rotate 3D',
+    hf1_k: 'IN-GAME RADAR',
+    hf2_k: 'LIVE SNIPE −18%',
+    hf2_v: 'EV +148 g/hr',
+    hf3_k: 'LIVE BUYOUT',
     st_kicker: 'LIVE TELEMETRY · EU HORDE · HOUSE 113',
     st_l0: 'Ordinary sites show price.',
     st_l1: 'We measure <span class="acc-c">market velocity</span> — up to <span class="acc-e">213.5 pcs/min</span>.',
@@ -1999,8 +2100,10 @@ function updateLivePulseLanguage() {
   const elItems = document.getElementById('livePulseItems');
   const elPeak = document.getElementById('livePulsePeak');
   const elTime = document.getElementById('livePulseTime');
+  const elFloatPeak = document.getElementById('heroFloatPeak');
   if (elItems) elItems.innerHTML = dict.live_items_tpl(liveTelemetryCache.count);
   if (elPeak) elPeak.innerHTML = dict.live_peak_tpl(liveTelemetryCache.maxDrain.toFixed(1));
+  if (elFloatPeak) elFloatPeak.textContent = liveTelemetryCache.maxDrain.toFixed(1) + dict.unit_pm;
   if (elTime) {
     if (liveTelemetryCache.minsAgo === null) elTime.textContent = dict.live_time_default;
     else if (liveTelemetryCache.minsAgo < 60) elTime.textContent = dict.live_time_min(liveTelemetryCache.minsAgo);
