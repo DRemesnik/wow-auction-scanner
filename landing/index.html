@@ -138,6 +138,15 @@
     width: 100%; max-width: 1120px; margin: 54px auto 0;
     perspective: 1600px;
   }
+  .hero-tilt {
+    transform-style: preserve-3d;
+    cursor: grab;
+    touch-action: pan-y;
+    user-select: none;
+    -webkit-user-select: none;
+    will-change: transform;
+  }
+  .hero-tilt.dragging { cursor: grabbing; }
   .display-bezel {
     position: relative; border-radius: 20px; padding: 10px;
     background: linear-gradient(180deg, rgba(255,255,255,0.16), rgba(255,255,255,0.04) 40%, rgba(255,255,255,0.09));
@@ -155,15 +164,40 @@
   }
   .display-screen img {
     width: 100%; height: 100%; object-fit: cover; display: block;
+    pointer-events: none; -webkit-user-drag: none;
   }
+  .hero-glare {
+    position: absolute; inset: 0; pointer-events: none; z-index: 4;
+    background: radial-gradient(560px circle at var(--gx, 50%) var(--gy, 25%), rgba(255,255,255,0.22), rgba(56,189,248,0.08) 38%, transparent 70%);
+    opacity: var(--go, 0.08);
+    mix-blend-mode: screen;
+    transition: opacity 0.25s ease;
+  }
+  .hero-drag-hint {
+    position: absolute; bottom: 14px; right: 16px; z-index: 6;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 12px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; color: rgba(245, 245, 247, 0.88);
+    background: rgba(8, 11, 18, 0.74);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    pointer-events: none;
+    transition: opacity 0.45s ease, transform 0.45s ease;
+  }
+  .hero-drag-hint.interacted { opacity: 0; transform: translateY(6px); }
 
   /* =========================================================================
      ACT 2: APPLE STATEMENT + KINETIC TELEMETRY WAVE & LIVE METRIC CARD
      ========================================================================= */
   .statement-sec {
     position: relative; overflow: hidden;
-    padding: 130px 0 140px;
+    padding: 40px 0 40px;
     background: #000000;
+  }
+  .statement-pin {
+    min-height: 92vh;
+    display: flex; align-items: center;
+    position: relative;
   }
   #pulseCanvas {
     position: absolute; inset: 0; width: 100%; height: 100%;
@@ -575,6 +609,7 @@
 
   @media (max-width: 960px) {
     .span-7, .span-5, .span-4 { grid-column: span 12; }
+    .statement-pin { min-height: auto; padding: 64px 0; }
     .statement-grid { grid-template-columns: 1fr; gap: 28px; }
     .showcase-pin { min-height: auto; }
     .showcase-tabs { grid-template-columns: repeat(2, 1fr); gap: 10px; }
@@ -732,9 +767,13 @@
       </div>
 
       <div class="hero-stage-3d">
-        <div class="display-bezel" id="heroBezel">
-          <div class="display-screen">
-            <img src="assets/ui_overview.png" alt="Goblin Broker: Forever — Обзор рынка v4.0" />
+        <div class="hero-tilt" id="heroTilt">
+          <div class="display-bezel" id="heroBezel">
+            <div class="display-screen">
+              <img src="assets/ui_overview.png" alt="Goblin Broker: Forever — Обзор рынка v4.0" />
+              <div class="hero-glare" id="heroGlare"></div>
+              <div class="hero-drag-hint mono" id="heroDragHint" data-i18n="hero_drag_hint">↔ Потяни, чтобы повернуть 3D</div>
+            </div>
           </div>
         </div>
       </div>
@@ -743,10 +782,11 @@
 
   <!-- ACT 2: APPLE STATEMENT + KINETIC TELEMETRY WAVE & LIVE METRIC CARD -->
   <section class="statement-sec" id="statement">
-    <canvas id="pulseCanvas" aria-hidden="true"></canvas>
-    <div class="statement-ambient" id="statementAmbient"></div>
-    <div class="wrap">
-      <div class="statement-grid">
+    <div class="statement-pin" id="statementPin">
+      <canvas id="pulseCanvas" aria-hidden="true"></canvas>
+      <div class="statement-ambient" id="statementAmbient"></div>
+      <div class="wrap" style="width:100%;">
+        <div class="statement-grid">
         <div>
           <div class="statement-kicker"><span class="kicker-dot"></span> <span data-i18n="st_kicker">LIVE TELEMETRY · EU ОРДА · HOUSE 113</span></div>
           <div class="statement-text" id="statementLines">
@@ -782,6 +822,7 @@
             <span id="tcFootR" style="color:var(--emerald);">● ACTIVE</span>
           </div>
         </aside>
+        </div>
       </div>
     </div>
   </section>
@@ -1155,18 +1196,106 @@ function setStatementStep(idx) {
   }
 }
 
-stLines.forEach((el, i) => el.addEventListener('click', () => setStatementStep(i)));
+// Act 1b: Interactive 3D Drag-to-Rotate on Hero Display (±16° X/Y + elastic spring-back + glass glare)
+(function initHero3DDrag() {
+  const tilt = document.getElementById('heroTilt');
+  const glare = document.getElementById('heroGlare');
+  const bezel = document.getElementById('heroBezel');
+  const hint = document.getElementById('heroDragHint');
+  if (!tilt) return;
+
+  let dragging = false, startX = 0, startY = 0, curRX = 0, curRY = 0;
+  const MAX_DEG = 16;
+
+  function applyTilt(rx, ry, active) {
+    curRX = rx; curRY = ry;
+    gsap.to(tilt, {
+      rotateX: rx, rotateY: ry,
+      scale: active ? 1.012 : 1.0,
+      duration: active ? 0.14 : 0.9,
+      ease: active ? 'power2.out' : 'elastic.out(1, 0.55)',
+      overwrite: true
+    });
+    if (glare) {
+      const gx = 50 + (ry / MAX_DEG) * 38;
+      const gy = 30 - (rx / MAX_DEG) * 34;
+      const mag = Math.min(1, Math.hypot(rx, ry) / MAX_DEG);
+      glare.style.setProperty('--gx', gx.toFixed(1) + '%');
+      glare.style.setProperty('--gy', gy.toFixed(1) + '%');
+      glare.style.setProperty('--go', active ? (0.14 + mag * 0.24).toFixed(2) : '0.08');
+    }
+    if (bezel) {
+      const sx = Math.round(-ry * 2.2);
+      const sy = Math.round(40 + rx * 1.6);
+      bezel.style.boxShadow = `${sx}px ${sy}px 120px rgba(0,0,0,0.92), 0 0 90px rgba(56,189,248,${active ? '0.22' : '0.14'}), inset 0 1px 0 rgba(255,255,255,0.28)`;
+    }
+  }
+
+  tilt.addEventListener('pointerdown', e => {
+    dragging = true;
+    startX = e.clientX;
+    startY = e.clientY;
+    tilt.classList.add('dragging');
+    if (hint) hint.classList.add('interacted');
+    try { tilt.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+
+  tilt.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    const dx = e.clientX - startX;
+    const dy = e.clientY - startY;
+    const ry = Math.max(-MAX_DEG, Math.min(MAX_DEG, dx * 0.085));
+    const rx = Math.max(-MAX_DEG, Math.min(MAX_DEG, -dy * 0.085));
+    applyTilt(rx, ry, true);
+  });
+
+  function endDrag() {
+    if (!dragging) return;
+    dragging = false;
+    tilt.classList.remove('dragging');
+    applyTilt(0, 0, false);
+  }
+  tilt.addEventListener('pointerup', endDrag);
+  tilt.addEventListener('pointercancel', endDrag);
+})();
+
+let statementST = null;
+stLines.forEach((el, i) => el.addEventListener('click', () => {
+  if (statementST) {
+    const targetY = statementST.start + (statementST.end - statementST.start) * ((i + 0.5) / stData.length);
+    smoothScrollTo(targetY, { duration: 0.7 });
+  } else {
+    setStatementStep(i);
+  }
+}));
 setStatementStep(0);
 
-ScrollTrigger.create({
-  trigger: '#statement',
-  start: 'top 55%',
-  end: 'bottom 45%',
-  scrub: true,
-  onUpdate: self => {
-    const idx = Math.min(stData.length - 1, Math.floor(self.progress * stData.length));
-    setStatementStep(idx);
-  }
+const stMM = gsap.matchMedia();
+stMM.add('(min-width: 961px)', () => {
+  statementST = ScrollTrigger.create({
+    trigger: '#statement',
+    start: 'top top',
+    end: '+=1300',
+    pin: '#statementPin',
+    scrub: 0.45,
+    onUpdate: self => {
+      const idx = Math.min(stData.length - 1, Math.floor(self.progress * stData.length));
+      setStatementStep(idx);
+    }
+  });
+});
+stMM.add('(max-width: 960px)', () => {
+  statementST = null;
+  ScrollTrigger.create({
+    trigger: '#statement',
+    start: 'top 55%',
+    end: 'bottom 45%',
+    scrub: true,
+    onUpdate: self => {
+      const idx = Math.min(stData.length - 1, Math.floor(self.progress * stData.length));
+      setStatementStep(idx);
+    }
+  });
 });
 
 // Kinetic Telemetry Wave Canvas (lightweight 60fps, pauses offscreen)
@@ -1342,9 +1471,9 @@ mm.add('(min-width: 961px)', () => {
     scrollTrigger: {
       trigger: '#showcase',
       start: 'top top',
-      end: '+=3200',
+      end: '+=1450',
       pin: '#showcasePin',
-      scrub: 0.75,
+      scrub: 0.45,
       onUpdate: self => {
         const p = self.progress;
         updateTabProgress(p);
@@ -1355,8 +1484,8 @@ mm.add('(min-width: 961px)', () => {
   });
   showcaseST = tl.scrollTrigger;
 
-  // Hold chapter 0 slightly, then transition 0->1, hold, 1->2, hold, 2->3, hold
-  tl.to({}, { duration: 0.45 });
+  // Tight, snappy chapter cadence (~2 gentle wheel flicks per screen)
+  tl.to({}, { duration: 0.20 });
 
   for (let i = 0; i < 3; i++) {
     const outLayer = scLayers[i];
@@ -1392,8 +1521,8 @@ mm.add('(min-width: 961px)', () => {
       // Subtle 3D bezel micro-tilt breath
       .to(scBezel, { rotateX: 2.2, scale: 0.988, duration: 0.45, ease: 'power2.out' }, stepLabel)
       .to(scBezel, { rotateX: 0, scale: 1.0, duration: 0.55, ease: 'power2.out' }, stepLabel + '+=0.45')
-      // Hold readable beat before next transition
-      .to({}, { duration: 0.55 });
+      // Snappy readable hold before next transition
+      .to({}, { duration: 0.22 });
   }
 });
 
@@ -1681,6 +1810,7 @@ const I18N = {
     cta_term: 'Открыть живой терминал',
     cta_addon: 'Скачать ForeverSniper v4.0.0',
     live_realm: 'EU Орда · House 113',
+    hero_drag_hint: '↔ Потяни, чтобы повернуть 3D',
     st_kicker: 'LIVE TELEMETRY · EU ОРДА · HOUSE 113',
     st_l0: 'Обычные сайты показывают цену.',
     st_l1: 'Мы измеряем <span class="acc-c">скорость рынка</span> — до <span class="acc-e">213.5 шт/мин</span>.',
@@ -1740,6 +1870,7 @@ const I18N = {
     cta_term: 'Open Live Terminal',
     cta_addon: 'Download ForeverSniper v4.0.0',
     live_realm: 'EU Horde · House 113',
+    hero_drag_hint: '↔ Drag to rotate 3D',
     st_kicker: 'LIVE TELEMETRY · EU HORDE · HOUSE 113',
     st_l0: 'Ordinary sites show price.',
     st_l1: 'We measure <span class="acc-c">market velocity</span> — up to <span class="acc-e">213.5 pcs/min</span>.',
