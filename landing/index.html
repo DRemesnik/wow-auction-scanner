@@ -112,11 +112,21 @@
      ACT 1: APPLE AIRPODS PRO MONUMENTAL PRODUCT HERO
      ========================================================================= */
   .hero {
-    min-height: 112vh; padding: 116px 0 80px;
+    min-height: 112vh; padding: 116px 0 88px;
     display: flex; flex-direction: column; align-items: center; text-align: center;
     position: relative;
-    background: radial-gradient(920px 540px at 50% 42%, rgba(56, 189, 248, 0.13), transparent 72%);
+    background: #000000;
   }
+  /* Nano Banana 3 Studio Optical Glass Ribbon Backplate */
+  .hero-ribbon-bg {
+    position: absolute; left: 50%; top: 58%; transform: translate(-50%, -50%);
+    width: min(1720px, 128vw); height: auto; pointer-events: none; z-index: 0;
+    opacity: 0.78; mix-blend-mode: screen;
+    -webkit-mask-image: radial-gradient(ellipse 76% 68% at 50% 50%, #000 38%, transparent 92%);
+    mask-image: radial-gradient(ellipse 76% 68% at 50% 50%, #000 38%, transparent 92%);
+    will-change: transform;
+  }
+  .hero > .wrap { position: relative; z-index: 2; }
   .hero-kicker {
     font-size: 14px; font-weight: 600; letter-spacing: 0.02em; color: var(--cyan);
     margin-bottom: 12px;
@@ -148,12 +158,13 @@
   }
   .hero-tilt.dragging { cursor: grabbing; }
   .display-bezel {
-    position: relative; border-radius: 20px; padding: 10px;
-    background: linear-gradient(180deg, rgba(255,255,255,0.16), rgba(255,255,255,0.04) 40%, rgba(255,255,255,0.09));
+    position: relative; border-radius: 22px; padding: 9px;
+    background: linear-gradient(180deg, rgba(255,255,255,0.24), rgba(255,255,255,0.05) 36%, rgba(255,255,255,0.11));
     box-shadow:
-      0 40px 120px rgba(0, 0, 0, 0.92),
-      0 0 90px rgba(56, 189, 248, 0.14),
-      inset 0 1px 0 rgba(255, 255, 255, 0.28);
+      0 48px 130px rgba(0, 0, 0, 0.96),
+      0 -18px 90px rgba(56, 189, 248, 0.14),
+      0 -8px 110px rgba(52, 211, 153, 0.11),
+      inset 0 1px 0 rgba(255, 255, 255, 0.36);
     transform-origin: center top;
     will-change: transform;
   }
@@ -551,50 +562,97 @@
   }
 
   /* =========================================================================
-     ACT 4: APPLE TITANIUM BENTO GRID
+     ACT 4: NANO BANANA 3 TITANIUM BENTO GRID (MACHINED SPECULAR RIM + PURE WHITE)
      ========================================================================= */
-  .bento-sec { padding: 120px 0; }
-  .bento-head { text-align: center; max-width: 720px; margin: 0 auto 56px; }
-  .bento-head h2 { font-size: clamp(34px, 4.8vw, 58px); font-weight: 700; letter-spacing: -0.04em; line-height: 1.06; }
-  .bento-head p { margin-top: 14px; font-size: 18px; color: var(--muted); line-height: 1.48; }
+  .bento-sec { padding: 130px 0; background: #000000; }
+  .bento-head { text-align: center; max-width: 760px; margin: 0 auto 58px; }
+  .bento-kicker {
+    font-size: 11.5px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase;
+    color: rgba(245, 245, 247, 0.56); margin-bottom: 14px;
+  }
+  .bento-head h2 { font-size: clamp(34px, 4.8vw, 56px); font-weight: 700; letter-spacing: -0.04em; line-height: 1.06; color: #FFFFFF; }
+  .bento-head p { margin-top: 14px; font-size: 17.5px; color: var(--muted); line-height: 1.48; }
 
   .bento-grid {
-    display: grid; grid-template-columns: repeat(12, 1fr); gap: 16px;
+    display: grid; grid-template-columns: repeat(12, 1fr); gap: 18px;
   }
   .bento-card {
-    background: var(--surface); border: 1px solid var(--border); border-radius: 24px;
-    padding: 32px 30px; display: flex; flex-direction: column; justify-content: space-between;
-    min-height: 250px; position: relative; overflow: hidden;
-    transition: border-color .25s ease, transform .25s ease;
+    background: linear-gradient(180deg, #0D1119 0%, #07090F 100%);
+    border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 22px;
+    padding: 36px 28px 34px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+    min-height: 236px; position: relative; overflow: hidden;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    transition: border-color .28s ease, transform .28s ease, box-shadow .28s ease;
+  }
+  /* Machined metallic specular top edge (extracted from Nano Banana 3 Bento reference) */
+  .bento-card::before {
+    content: ""; position: absolute; left: 10%; right: 10%; top: 0; height: 1px; pointer-events: none;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.48) 32%, rgba(255,255,255,0.68) 50%, rgba(255,255,255,0.48) 68%, transparent);
   }
   .bento-card::after {
     content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
-    background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 50%), rgba(255,255,255,0.09), transparent 55%);
+    background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 50%), rgba(255,255,255,0.08), transparent 55%);
     opacity: 0; transition: opacity .3s ease;
   }
   .bento-card:hover::after { opacity: 1; }
-  .bento-card:hover { border-color: var(--border-strong); transform: translateY(-2px); }
+  .bento-card:hover { border-color: rgba(255,255,255,0.22); transform: translateY(-3px); box-shadow: 0 32px 86px rgba(0,0,0,0.85); }
+  .span-6 { grid-column: span 6; }
   .span-7 { grid-column: span 7; }
   .span-5 { grid-column: span 5; }
   .span-4 { grid-column: span 4; }
-  .bento-lbl { font-size: 13px; font-weight: 600; color: var(--muted); }
+  .bento-lbl { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: rgba(245,245,247,0.46); }
   .bento-big {
-    font-size: clamp(42px, 5vw, 68px); font-weight: 700; letter-spacing: -0.04em; line-height: 1.0;
-    margin: 18px 0 12px;
+    font-size: clamp(44px, 5vw, 66px); font-weight: 700; letter-spacing: -0.045em; line-height: 1.02;
+    color: #FFFFFF; margin: 14px 0 12px;
   }
-  .bento-sub { font-size: 15px; line-height: 1.5; color: var(--muted); max-width: 460px; }
-  .bento-glow-c { background: radial-gradient(460px 260px at 90% 10%, rgba(56,189,248,0.14), transparent 70%), var(--surface); }
-  .bento-glow-e { background: radial-gradient(460px 260px at 90% 10%, rgba(52,211,153,0.14), transparent 70%), var(--surface); }
-  .bento-glow-v { background: radial-gradient(460px 260px at 90% 10%, rgba(192,132,252,0.14), transparent 70%), var(--surface); }
-  .bento-glow-a { background: radial-gradient(460px 260px at 90% 10%, rgba(245,158,11,0.14), transparent 70%), var(--surface); }
+  .bento-sub { font-size: 14.5px; line-height: 1.5; color: var(--muted); max-width: 390px; }
+  .bento-glow-c {
+    background:
+      radial-gradient(280px 180px at 0% 0%, rgba(56,189,248,0.16), transparent 72%),
+      radial-gradient(260px 160px at 100% 100%, rgba(56,189,248,0.10), transparent 72%),
+      linear-gradient(180deg, #0D1119 0%, #07090F 100%);
+  }
+  .bento-glow-e {
+    background:
+      radial-gradient(280px 180px at 0% 0%, rgba(52,211,153,0.16), transparent 72%),
+      radial-gradient(260px 160px at 100% 100%, rgba(52,211,153,0.11), transparent 72%),
+      linear-gradient(180deg, #0D1119 0%, #07090F 100%);
+  }
+  .bento-glow-v {
+    background:
+      radial-gradient(260px 170px at 0% 0%, rgba(56,189,248,0.14), transparent 72%),
+      radial-gradient(240px 160px at 100% 100%, rgba(167,139,250,0.11), transparent 72%),
+      linear-gradient(180deg, #0D1119 0%, #07090F 100%);
+  }
+  .bento-glow-a {
+    background:
+      radial-gradient(260px 170px at 0% 0%, rgba(52,211,153,0.14), transparent 72%),
+      radial-gradient(240px 160px at 100% 100%, rgba(52,211,153,0.09), transparent 72%),
+      linear-gradient(180deg, #0D1119 0%, #07090F 100%);
+  }
+  .bento-glow-warm {
+    background:
+      radial-gradient(260px 170px at 0% 0%, rgba(245,158,11,0.15), transparent 72%),
+      radial-gradient(240px 160px at 100% 100%, rgba(245,158,11,0.10), transparent 72%),
+      linear-gradient(180deg, #0D1119 0%, #07090F 100%);
+  }
 
   /* =========================================================================
-     ACT 5: APPLE CLIMAX CTA
+     ACT 5: APPLE CLIMAX CTA + OPTICAL RIBBON BACKPLATE
      ========================================================================= */
   .climax-sec {
+    position: relative; overflow: hidden;
     padding: 140px 0 160px; text-align: center;
-    background: radial-gradient(760px 420px at 50% 60%, rgba(56, 189, 248, 0.12), transparent 72%);
+    background: #000000;
   }
+  .climax-ribbon-bg {
+    position: absolute; left: 50%; top: 55%; transform: translate(-50%, -50%) scaleX(-1);
+    width: min(1440px, 115vw); height: auto; pointer-events: none; z-index: 0;
+    opacity: 0.42; mix-blend-mode: screen;
+    -webkit-mask-image: radial-gradient(ellipse 70% 62% at 50% 50%, #000 25%, transparent 88%);
+    mask-image: radial-gradient(ellipse 70% 62% at 50% 50%, #000 25%, transparent 88%);
+  }
+  .climax-sec > .wrap { position: relative; z-index: 2; }
   .climax-sec h2 {
     font-size: clamp(44px, 6.4vw, 84px); font-weight: 700; letter-spacing: -0.045em; line-height: 1.03;
   }
@@ -608,7 +666,7 @@
   }
 
   @media (max-width: 960px) {
-    .span-7, .span-5, .span-4 { grid-column: span 12; }
+    .span-6, .span-7, .span-5, .span-4 { grid-column: span 12; }
     .statement-pin { min-height: auto; padding: 64px 0; }
     .statement-grid { grid-template-columns: 1fr; gap: 28px; }
     .showcase-pin { min-height: auto; }
@@ -742,8 +800,9 @@
 </header>
 
 <main id="top">
-  <!-- ACT 1: APPLE PRODUCT HERO -->
+  <!-- ACT 1: APPLE PRODUCT HERO + NANO BANANA 3 OPTICAL GLASS RIBBON -->
   <section class="hero">
+    <img class="hero-ribbon-bg" id="heroRibbonBg" src="assets/obsidian_ribbon_bg.jpg" alt="" aria-hidden="true" />
     <div class="wrap" style="width:100%;">
       <div class="hero-kicker" data-i18n="hero_kicker">Goblin Broker: Forever · EU Орда</div>
       <h1 data-i18n-html="hero_h1">Квантовый терминал.<br />Для аукциона WoW.</h1>
@@ -937,38 +996,39 @@
     </div>
   </section>
 
-  <!-- ACT 4: APPLE TITANIUM BENTO GRID -->
+  <!-- ACT 4: NANO BANANA 3 TITANIUM BENTO GRID -->
   <section class="bento-sec" id="bento">
     <div class="wrap">
       <div class="bento-head">
+        <div class="bento-kicker mono">GOBLIN BROKER: FOREVER</div>
         <h2 data-i18n-html="bento_h2">Создан для скорости.<br />Проверен на живом сервере.</h2>
         <p data-i18n="bento_p">Никакой магии и «интуиции» — только замеры из стакана EU Орда и математика.</p>
       </div>
 
       <div class="bento-grid">
-        <div class="bento-card span-7 bento-glow-c bento-reveal">
+        <div class="bento-card span-6 bento-glow-c bento-reveal">
           <div class="bento-lbl" data-i18n="b1_l">ForeverSniper v4.0.0 · Внутриигровой радар</div>
-          <div class="bento-big mono" style="color:var(--cyan);" data-count="120" data-suffix="ms">120ms</div>
+          <div class="bento-big mono" data-count="120" data-suffix="ms">120ms</div>
           <div class="bento-sub" data-i18n-html="b1_s">Средний Scan RTT в игре и <b>12ms</b> реакция интерфейса. Замеряет реальный выкуп <code>vDrain</code>, стены +5%/+15% и WinRate в гонке.</div>
         </div>
-        <div class="bento-card span-5 bento-glow-e bento-reveal">
+        <div class="bento-card span-6 bento-glow-e bento-reveal">
           <div class="bento-lbl" data-i18n="b2_l">Реальный оборот · Пик на EU Орде</div>
-          <div class="bento-big mono" id="bentoPeakVal" style="color:var(--emerald);" data-count="213.5" data-decimals="1" data-suffix=" шт/м">213.5 шт/м</div>
+          <div class="bento-big mono" id="bentoPeakVal" data-count="107.2" data-decimals="1" data-suffix=" шт/м">107.2 шт/м</div>
           <div class="bento-sub" data-i18n-html="b2_s">Отделяет мгновенный сбыт (<code>⚡ ~12м</code>) от мёртвых лотов, которые висят сутками.</div>
         </div>
         <div class="bento-card span-4 bento-glow-v bento-reveal">
           <div class="bento-lbl" data-i18n="b3_l">Экспоненциальное сжатие базы</div>
-          <div class="bento-big mono" style="color:var(--violet);" data-count="8.4" data-decimals="1" data-suffix="×">8.4×</div>
+          <div class="bento-big mono" data-count="8.4" data-decimals="1" data-suffix="×">8.4×</div>
           <div class="bento-sub" data-i18n-html="b3_s"><b>90 дней</b> истории (<code>1ч→4ч→6ч→1д</code>) в компактных <b>11.9 МБ</b>.</div>
         </div>
         <div class="bento-card span-4 bento-glow-a bento-reveal">
           <div class="bento-lbl" data-i18n="b4_l">Арбитраж Крафт → Распыл (DE)</div>
-          <div class="bento-big mono" style="color:var(--amber);" data-count="39.4" data-decimals="1" data-prefix="+" data-suffix="%">+39.4%</div>
+          <div class="bento-big mono" data-count="39.4" data-decimals="1" data-prefix="+" data-suffix="%">+39.4%</div>
           <div class="bento-sub" data-i18n="b4_s">Точные таблицы распыла Classic WoW по живым P25 ценам пыли и осколков.</div>
         </div>
-        <div class="bento-card span-4 bento-reveal">
+        <div class="bento-card span-4 bento-glow-warm bento-reveal">
           <div class="bento-lbl" data-i18n="b5_l">Полная безопасность аккаунта</div>
-          <div class="bento-big mono" style="color:#FFFFFF;" data-count="0" data-suffix="%">0%</div>
+          <div class="bento-big mono" data-count="0" data-suffix="%">0%</div>
           <div class="bento-sub" data-i18n="b5_s">Ноль автоматизации. 100% соответствие Blizzard EULA и ToS.</div>
         </div>
       </div>
@@ -1008,6 +1068,7 @@
 
   <!-- ACT 5: APPLE CLIMAX CTA -->
   <section class="climax-sec">
+    <img class="climax-ribbon-bg" src="assets/obsidian_ribbon_bg.jpg" alt="" aria-hidden="true" />
     <div class="wrap">
       <h2 data-i18n="climax_h2">Попробуй сам.</h2>
       <p data-i18n="climax_p">Бесплатно и с открытым кодом. Открой живой терминал прямо в браузере или установи аддон ForeverSniper v4.0.1.</p>
@@ -1095,6 +1156,10 @@ gsap.fromTo('#heroBezel',
     scrollTrigger: { trigger: '.hero', start: 'top top', end: '70% top', scrub: 0.6 }
   }
 );
+gsap.to('#heroRibbonBg', {
+  y: 72, scale: 1.06, ease: 'none',
+  scrollTrigger: { trigger: '.hero', start: 'top top', end: 'bottom top', scrub: 0.6 }
+});
 
 // Act 2: Kinetic Telemetry Wave Canvas + Spotlight Statement + Live Metric Card
 const stData = [
