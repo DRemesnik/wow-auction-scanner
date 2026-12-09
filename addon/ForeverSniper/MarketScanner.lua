@@ -25,6 +25,158 @@ local function EnsureCoverageDB()
   return ForeverSniperDB.coverage24h
 end
 
+-- ============================================================================
+-- Live In-Game WoW: Forever Tooltip Capture (0% Ban Risk, 100% Read-Only)
+-- Uses C_TooltipInfo.GetItemByID or a private offscreen GameTooltip so third-party
+-- addons never pollute the captured stats. Stored in ForeverSniperDB.tooltips[id].
+-- ============================================================================
+local MAX_CAPTURED_TOOLTIPS = 600
+local TOOLTIP_REFRESH_SEC = 604800 -- 7 days
+local scanTooltipFrame = nil
+
+local function EnsureTooltipsDB()
+  ForeverSniperDB.tooltips = ForeverSniperDB.tooltips or {}
+  return ForeverSniperDB.tooltips
+end
+
+local function CleanTooltipText(s)
+  if type(s) ~= "string" then return "" end
+  -- Strip WoW color escape sequences and control chars
+  s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+  s = s:gsub("|T[^|]+|t", ""):gsub("|A[^|]+|a", "")
+  s = s:gsub("[\r\n\t]+", " "):gsub("||", " "):gsub("%^", " ")
+  s = s:gsub("^%s+", ""):gsub("%s+$", "")
+  return s
+end
+
+local function ClassifyTooltipColor(r, g, b)
+  if type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then return "w" end
+  if g >= 0.78 and r <= 0.30 and b <= 0.35 then return "g" end -- green equip/set/use bonus
+  if r >= 0.85 and g >= 0.70 and b <= 0.30 then return "y" end -- gold flavor/header text
+  return "w"
+end
+
+local function ShouldSkipTooltipLine(txt)
+  if not txt or txt == "" then return true end
+  if txt:find("^Цена продажи") or txt:find("^Sell Price") then return true end
+  if txt:find("^Уровень предмета") or txt:find("^Item Level") then return false end
+  if txt:find("^<Shift") or txt:find("^<Нажмите") or txt:find("^Правый клик") then return true end
+  return false
+end
+
+local function CaptureTooltipLines(itemID)
+  local out = {}
+  if C_TooltipInfo and C_TooltipInfo.GetItemByID then
+    local ok, data = pcall(C_TooltipInfo.GetItemByID, itemID)
+    if ok and data and data.lines and #data.lines >= 2 then
+      for i = 2, #data.lines do
+        local ln = data.lines[i]
+        if ln and ln.leftText then
+          local lt = CleanTooltipText(ln.leftText)
+          local rt = ln.rightText and CleanTooltipText(ln.rightText) or ""
+          if not ShouldSkipTooltipLine(lt) then
+            local c = "w"
+            if ln.leftColor then
+              c = ClassifyTooltipColor(ln.leftColor.r, ln.leftColor.g, ln.leftColor.b)
+            end
+            local entry = (rt ~= "") and (c .. ":" .. lt .. "^" .. rt) or (c .. ":" .. lt)
+            out[#out + 1] = entry
+            if #out >= 14 then break end
+          end
+        end
+      end
+      if #out > 0 then return out end
+    end
+  end
+
+  if not scanTooltipFrame then
+    scanTooltipFrame = CreateFrame("GameTooltip", "ForeverSniperScanTip", nil, "GameTooltipTemplate")
+    scanTooltipFrame:SetOwner(UIParent, "ANCHOR_NONE")
+  end
+  scanTooltipFrame:SetOwner(UIParent, "ANCHOR_NONE")
+  scanTooltipFrame:ClearLines()
+  local ok = pcall(scanTooltipFrame.SetItemByID, scanTooltipFrame, itemID)
+  if not ok then return nil end
+
+  local numLines = scanTooltipFrame:NumLines() or 0
+  if numLines < 2 then return nil end
+  for i = 2, numLines do
+    local fsL = _G["ForeverSniperScanTipTextLeft" .. i]
+    local fsR = _G["ForeverSniperScanTipTextRight" .. i]
+    local lt = fsL and CleanTooltipText(fsL:GetText() or "") or ""
+    local rt = fsR and CleanTooltipText(fsR:GetText() or "") or ""
+    if not ShouldSkipTooltipLine(lt) then
+      local r, g, b = 1, 1, 1
+      if fsL and fsL.GetTextColor then
+        r, g, b = fsL:GetTextColor()
+      end
+      local c = ClassifyTooltipColor(r, g, b)
+      local entry = (rt ~= "") and (c .. ":" .. lt .. "^" .. rt) or (c .. ":" .. lt)
+      out[#out + 1] = entry
+      if #out >= 14 then break end
+    end
+  end
+  return (#out > 0) and out or nil
+end
+
+local function PruneTooltipsDB(tdb)
+  local count = 0
+  for _ in pairs(tdb) do count = count + 1 end
+  if count <= MAX_CAPTURED_TOOLTIPS then return end
+  local arr = {}
+  for id, rec in pairs(tdb) do
+    arr[#arr + 1] = { id = id, ts = (type(rec) == "table" and rec.ts) or 0 }
+  end
+  table.sort(arr, function(a, b) return a.ts < b.ts end)
+  local toRemove = count - MAX_CAPTURED_TOOLTIPS
+  for i = 1, toRemove do
+    tdb[arr[i].id] = nil
+  end
+end
+
+NS.CaptureItemTooltip = function(itemID)
+  itemID = tonumber(itemID)
+  if not itemID or itemID <= 0 or not ForeverSniperDB then return end
+  local tdb = EnsureTooltipsDB()
+  local nowSys = time and time() or 0
+  local prev = tdb[itemID]
+  if prev and type(prev) == "table" and prev.txt and prev.txt ~= "" and (nowSys - (prev.ts or 0)) < TOOLTIP_REFRESH_SEC then
+    return
+  end
+  local lines = CaptureTooltipLines(itemID)
+  if not lines or #lines == 0 then return end
+  local joined = table.concat(lines, "||")
+  if #joined > 1200 then
+    joined = joined:sub(1, 1200)
+  end
+  tdb[itemID] = { ts = nowSys, txt = joined }
+  PruneTooltipsDB(tdb)
+end
+
+-- Passive hover capture: hovering any item in-game (AH, bags, chat) captures its real WoW: Forever tooltip
+do
+  local function OnTooltipItemHover(tooltip, data)
+    if tooltip ~= GameTooltip then return end
+    local iid = nil
+    if data and data.id then
+      iid = tonumber(data.id)
+    elseif tooltip.GetItem then
+      local _, link = tooltip:GetItem()
+      if link then
+        iid = tonumber(link:match("item:(%d+)"))
+      end
+    end
+    if iid and iid > 0 then
+      NS.CaptureItemTooltip(iid)
+    end
+  end
+  if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item then
+    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, OnTooltipItemHover)
+  elseif GameTooltip and GameTooltip.HookScript then
+    GameTooltip:HookScript("OnTooltipSetItem", function(tt) OnTooltipItemHover(tt, nil) end)
+  end
+end
+
 -- Exponential adaptive scan quota based on GOLD market volume (p2 * depth), tiers & live drain:
 -- Filters out 1-copper arrows/bullets (volG < 25g) into Tier 0 so real gold markets get priority!
 -- Tier 0 (passive/junk: <5 qty, 1 tier, or <25g total AH value): 1 scan  (covered by FullScan)
@@ -441,6 +593,7 @@ NS.OnScannerCommodity = function(itemID)
   end
   local spreadPct = (p1 > 0 and robustFloor > p1) and (((robustFloor - p1) / p1) * 100) or 0
   UpdateMarketMetrics(itemID, p1, q1, robustFloor, totalDepth, numTiers, wallQty, spreadPct, wall10Qty, wall15Qty, resetCost15)
+  if NS.CaptureItemTooltip then NS.CaptureItemTooltip(itemID) end
 end
 
 -- Called from ITEM_SEARCH_RESULTS_UPDATED
@@ -501,6 +654,7 @@ NS.OnScannerItem = function(itemKey, itemID)
   if not p2 then p2 = p1 end
   local spreadPct = (p1 and p1 > 0 and p2) and (((p2 - p1) / p1) * 100) or 0
   UpdateMarketMetrics(itemID, p1, 1, p2, num, num, wallQty, spreadPct, wall10Qty, wall15Qty, resetCost15)
+  if NS.CaptureItemTooltip then NS.CaptureItemTooltip(itemID) end
 end
 
 -- Mark timed-out / non-existent / unresponsive itemIDs so Stage 1/2 never stalls at N-1/N

@@ -324,10 +324,13 @@ def _clean_wow_plural(text: str) -> str:
                 word = forms[2]
         return f"{num} {word}"
 
-    return re.sub(r"(\d+)\s+\|4([^;]+);", _repl, text)
+    text = re.sub(r"(\d+)\s+\|4([^;]+);", _repl, text)
+    # Strip WoW Russian grammatical case tags like `|3-7(огонь)` -> `огонь`
+    text = re.sub(r"\|3-\d+\(([^)]+)\)", r"\1", text)
+    return text
 
 
-def _format_item_description(data: dict[str, Any]) -> tuple[str | None, str | None]:
+def _format_item_description(data: dict[str, Any], *, source_ns: str | None = None) -> tuple[str | None, str | None]:
     """Extract structured WoW-tooltip JSON `description_ru` and `quality_type` from Blizzard `/data/wow/item/{id}`."""
     quality = (data.get("quality") or {}).get("type")
     prev = data.get("preview_item") or {}
@@ -364,12 +367,12 @@ def _format_item_description(data: dict[str, Any]) -> tuple[str | None, str | No
                 (st.get("display") or {}).get("color", {}).get("g") == 255
                 and (st.get("display") or {}).get("color", {}).get("r") == 0
             )
-            lines.append({"t": str(disp), "c": "g" if is_green else "w"})
+            lines.append({"t": _clean_wow_plural(str(disp)), "c": "g" if is_green else "w"})
 
     for sp in prev.get("spells", [])[:3]:
         desc = sp.get("description")
         if desc:
-            lines.append({"t": str(desc), "c": "g"})
+            lines.append({"t": _clean_wow_plural(str(desc)), "c": "g"})
 
     dur_disp = (prev.get("durability") or {}).get("display_string")
     if dur_disp:
@@ -406,6 +409,13 @@ def _format_item_description(data: dict[str, Any]) -> tuple[str | None, str | No
         payload["l"] = lines
     if sell_copper:
         payload["sp"] = sell_copper
+    if source_ns:
+        if "forever" in source_ns:
+            payload["src"] = "forever_api"
+        elif "classic1x" in source_ns:
+            payload["src"] = "classic1x"
+        else:
+            payload["src"] = "classic"
 
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")), (str(quality) if quality else None)
 
@@ -447,17 +457,17 @@ def sync_item_media_and_descriptions(
         quality: str | None = None
 
         if not icon_url:
-            for ns in (client.namespace, "static-classic-eu"):
+            for ns in (client.namespace, "static-classic1x-eu", "static-classic-eu"):
                 mdata = _get_json_keepalive(host, f"/data/wow/media/item/{iid}", token=token, namespace=ns, locale=client.locale)
                 if mdata and mdata.get("assets"):
                     icon_url = str(mdata["assets"][0].get("value") or "") or None
                     if icon_url:
                         break
 
-        for ns in (client.namespace, "static-classic-eu"):
+        for ns in (client.namespace, "static-classic1x-eu", "static-classic-eu"):
             idata = _get_json_keepalive(host, f"/data/wow/item/{iid}", token=token, namespace=ns, locale=client.locale)
             if idata:
-                desc_ru, quality = _format_item_description(idata)
+                desc_ru, quality = _format_item_description(idata, source_ns=ns)
                 if desc_ru or quality:
                     break
 

@@ -90,6 +90,9 @@ function Build-LiveTelemetry([string]$svPath) {
   $salesByItemBlock = Extract-LuaBlock $salesBlock "byItem"
   $salesRecs = Parse-StringKeyRecords $salesByItemBlock
 
+  $tooltipsBlock = Extract-LuaBlock $txt "tooltips"
+  $tooltipRecs = Parse-NumericKeyRecords $tooltipsBlock
+
   # Merge anonymized per-item telemetry (zero character names, zero personal gold)
   $items = @{}
   $allIds = New-Object System.Collections.Generic.HashSet[string]
@@ -173,6 +176,17 @@ function Build-LiveTelemetry([string]$svPath) {
     }
   }
 
+  $tooltips = @{}
+  foreach ($tid in $tooltipRecs.Keys) {
+    $tr = $tooltipRecs[$tid]
+    if ($tr.ContainsKey("txt") -and -not [string]::IsNullOrWhiteSpace([string]$tr["txt"])) {
+      $tStr = [string]$tr["txt"]
+      if ($tStr.Length -gt 1200) { $tStr = $tStr.Substring(0, 1200) }
+      $tTs = if ($tr.ContainsKey("ts")) { [int64]$tr["ts"] } else { $epoch }
+      $tooltips[$tid] = @{ ts = $tTs; txt = $tStr }
+    }
+  }
+
   return @{
     version      = 2
     source       = "ForeverSniper"
@@ -188,6 +202,7 @@ function Build-LiveTelemetry([string]$svPath) {
     }
     items        = $items
     salesByName  = $salesByName
+    tooltips     = $tooltips
   }
 }
 

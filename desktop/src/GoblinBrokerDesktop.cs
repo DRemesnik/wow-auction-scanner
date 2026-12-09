@@ -376,6 +376,7 @@ namespace GoblinBrokerDesktop
             var marketRecs = ParseRecords(ExtractLuaBlock(txt, "market"), true);
             var telRecs = ParseRecords(ExtractLuaBlock(ExtractLuaBlock(txt, "telemetry"), "items"), true);
             var salesRecs = ParseRecords(ExtractLuaBlock(ExtractLuaBlock(txt, "sales"), "byItem"), false);
+            var tooltipRecs = ParseRecords(ExtractLuaBlock(txt, "tooltips"), true);
 
             var allIds = new HashSet<string>(marketRecs.Keys);
             foreach (var k in telRecs.Keys) allIds.Add(k);
@@ -468,6 +469,31 @@ namespace GoblinBrokerDesktop
                 }
             }
 
+            var tooltips = new Dictionary<string, Dictionary<string, object>>();
+            if (tooltipRecs.Count > 0)
+            {
+                var tipList = new List<KeyValuePair<string, Dictionary<string, object>>>();
+                foreach (var kv in tooltipRecs)
+                {
+                    object rawTxt;
+                    if (!kv.Value.TryGetValue("txt", out rawTxt) || rawTxt == null) continue;
+                    string tStr = rawTxt.ToString();
+                    if (string.IsNullOrWhiteSpace(tStr)) continue;
+                    if (tStr.Length > 1200) tStr = tStr.Substring(0, 1200);
+                    long tTs = GetLong(kv.Value, "ts");
+                    if (tTs <= 0) tTs = epoch;
+                    tipList.Add(new KeyValuePair<string, Dictionary<string, object>>(kv.Key, new Dictionary<string, object>
+                    {
+                        { "ts", tTs },
+                        { "txt", tStr }
+                    }));
+                }
+                tipList.Sort((a, b) => GetLong(b.Value, "ts").CompareTo(GetLong(a.Value, "ts")));
+                int maxTips = Math.Min(120, tipList.Count);
+                for (int i = 0; i < maxTips; i++)
+                    tooltips[tipList[i].Key] = tipList[i].Value;
+            }
+
             var payload = new Dictionary<string, object>
             {
                 { "version", 2 },
@@ -485,7 +511,8 @@ namespace GoblinBrokerDesktop
                     }
                 },
                 { "items", items },
-                { "salesByName", salesByName }
+                { "salesByName", salesByName },
+                { "tooltips", tooltips }
             };
 
             var ser = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };

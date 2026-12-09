@@ -3833,33 +3833,55 @@ function renderTable() {{
       const qCls = it.quality ? `q-${{it.quality}}` : "q-COMMON";
       const img = it.icon ? `<img src="${{it.icon}}" style="width:28px;height:28px;border-radius:4px;border:1px solid #475569;flex-shrink:0;" />` : "";
       let bodyHtml = "";
-      if (it.desc && it.desc.startsWith("{{")) {{
+      let tipSourceBadge = "";
+      const cleanWowTag = s => String(s || "").replace(/\|3-\d+\(([^)]+)\)/g, "$1");
+      const liveTip = LIVE_TOOLTIPS[String(it.item_id)];
+      if (liveTip && typeof liveTip.txt === "string" && liveTip.txt.trim()) {{
+        liveTip.txt.split("||").forEach(rawLn => {{
+          const m = rawLn.match(/^([wgy]):(.*)$/);
+          if (!m) return;
+          const cls = m[1] === "g" ? "wt-line-g" : m[1] === "y" ? "wt-line-y" : "wt-line-w";
+          const content = m[2];
+          if (content.includes("^")) {{
+            const [left, right] = content.split("^");
+            bodyHtml += `<div class="wt-split"><span>${{escHtml(left)}}</span><span>${{escHtml(right)}}</span></div>`;
+          }} else {{
+            bodyHtml += `<div class="${{cls}}">${{escHtml(content)}}</div>`;
+          }}
+        }});
+        tipSourceBadge = `<div style="color:#34d399;font-size:10.5px;margin-top:4px;">✓ WoW: Forever (из клиента игры)</div>`;
+      }} else if (it.desc && it.desc.startsWith("{{")) {{
         try {{
           const d = JSON.parse(it.desc);
-          if (d.b) bodyHtml += `<div class="wt-line-w">${{d.b}}</div>`;
-          if (d.sl || d.sc) bodyHtml += `<div class="wt-split"><span>${{d.sl || ""}}</span><span>${{d.sc || ""}}</span></div>`;
+          const hasLegacyTag = /\|3-\d+\(/.test(it.desc);
+          if (d.b) bodyHtml += `<div class="wt-line-w">${{escHtml(cleanWowTag(d.b))}}</div>`;
+          if (d.sl || d.sc) bodyHtml += `<div class="wt-split"><span>${{escHtml(d.sl || "")}}</span><span>${{escHtml(d.sc || "")}}</span></div>`;
           if (Array.isArray(d.l)) {{
             d.l.forEach(ln => {{
               const cls = ln.c === "g" ? "wt-line-g" : ln.c === "y" ? "wt-line-y" : "wt-line-w";
-              bodyHtml += `<div class="${{cls}}">${{ln.t}}</div>`;
+              bodyHtml += `<div class="${{cls}}">${{escHtml(cleanWowTag(ln.t))}}</div>`;
             }});
           }}
           if (d.sp) bodyHtml += `<div class="wt-line-w">Цена продажи: ${{fmtCoinsHtml(d.sp)}}</div>`;
+          if ((d.src && d.src !== "forever_api") || hasLegacyTag) {{
+            tipSourceBadge = `<div style="color:#fbbf24;font-size:10.5px;margin-top:4px;">⚠ Classic API — в Forever статы могут отличаться (наведи в игре с ForeverSniper)</div>`;
+          }}
         }} catch (_err) {{
-          bodyHtml = `<div class="wt-line-w">${{it.desc}}</div>`;
+          bodyHtml = `<div class="wt-line-w">${{escHtml(cleanWowTag(it.desc))}}</div>`;
         }}
       }} else if (it.desc) {{
-        bodyHtml = `<div class="wt-line-w">${{it.desc}}</div>`;
+        bodyHtml = `<div class="wt-line-w">${{escHtml(cleanWowTag(it.desc))}}</div>`;
       }}
       tipEl.innerHTML = `
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
           ${{img}}
-          <div style="font-size:13.5px;font-weight:700;" class="${{qCls}}">${{it.name_ru}}</div>
+          <div style="font-size:13.5px;font-weight:700;" class="${{qCls}}">${{escHtml(it.name_ru)}}</div>
         </div>
         ${{bodyHtml}}
+        ${{tipSourceBadge}}
         <div style="border-top:1px solid rgba(148,163,184,0.22);margin-top:7px;padding-top:6px;">
-          <div style="color:var(--accent);font-size:11.5px;">Скор: <b>${{it.score}}/100</b> · ${{it.reason}}</div>
-          ${{it.reagents !== "—" ? `<div style="color:var(--muted);font-size:11px;margin-top:2px;">Реагенты: ${{it.reagents}}</div>` : ""}}
+          <div style="color:var(--accent);font-size:11.5px;">Скор: <b>${{it.score}}/100</b> · ${{escHtml(it.reason)}}</div>
+          ${{it.reagents !== "—" ? `<div style="color:var(--muted);font-size:11px;margin-top:2px;">Реагенты: ${{escHtml(it.reagents)}}</div>` : ""}}
         </div>
       `;
       tipEl.style.display = "block";
@@ -3908,6 +3930,7 @@ for (const it of ITEMS) {{
 }}
 
 let LIVE_ROWS = [];
+let LIVE_TOOLTIPS = {{}};
 let livePayloadMeta = null;
 let liveFilterMode = "all";
 let liveSortKey = "turnoverCopper";
@@ -4399,6 +4422,9 @@ function applyTelemetryPayload(payload, sourceLabel) {{
   livePayloadMeta = payload;
   const liveItems = payload.items || {{}};
   const salesByName = payload.salesByName || {{}};
+  if (payload.tooltips && typeof payload.tooltips === "object") {{
+    Object.assign(LIVE_TOOLTIPS, payload.tooltips);
+  }}
   const nowSec = Math.floor(Date.now() / 1000);
 
   // Reset baseline before applying overlay
@@ -5178,6 +5204,19 @@ renderTable();
     "../live_telemetry.json",
     "./live_telemetry.json"
   ];
+  const TOOLTIPS_ENDPOINT = "https://goblin-broker-telemetry.d-remesnik-au.workers.dev/tooltips.json";
+  const pullLiveTooltips = async () => {{
+    if (!location.protocol.startsWith("http")) return;
+    try {{
+      const res = await fetch(TOOLTIPS_ENDPOINT + "?t=" + Math.floor(Date.now() / 60000), {{ cache: "no-store" }});
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.tooltips && typeof data.tooltips === "object") {{
+        Object.assign(LIVE_TOOLTIPS, data.tooltips);
+      }}
+    }} catch (_e) {{}}
+  }};
+  pullLiveTooltips();
 
   // 1. Seed immediately from embedded local build snapshot or sessionStorage
   try {{

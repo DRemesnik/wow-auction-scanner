@@ -1,9 +1,10 @@
 // Goblin Broker: Forever — Crowdsourced Live Telemetry Worker (v3.0 Hardened)
 // 100% read-only anonymized market metrics (0% Blizzard ToS risk, zero PII)
 
-const MAX_BODY_BYTES = 262144; // 256 KB
+const MAX_BODY_BYTES = 393216; // 384 KB
 const MAX_ITEMS = 500;
 const MAX_SALES = 500;
+const MAX_TOOLTIPS = 2000;
 const INGEST_CLIENT_TOKEN = "gb-forever-eu-v3";
 
 const FORBIDDEN_KEYS = [
@@ -81,6 +82,19 @@ function sanitizeItem(raw, nowSec) {
   return Object.keys(clean).length > 1 ? clean : null;
 }
 
+function sanitizeTooltip(raw, nowSec) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (typeof raw.txt !== "string") return null;
+  const cleaned = raw.txt.replace(/[<>]/g, "").replace(/[\u0000-\u001f]/g, " ").trim();
+  if (!cleaned || cleaned.length > 1200) return null;
+  const parts = cleaned.split("||").slice(0, 14).map(p => p.trim()).filter(p => /^[wgy]:.{1,180}$/.test(p));
+  if (!parts.length) return null;
+  let ts = typeof raw.ts === "number" && Number.isFinite(raw.ts) ? Math.floor(raw.ts) : nowSec;
+  if (ts > nowSec) ts = nowSec;
+  if (ts < 1_600_000_000) ts = nowSec;
+  return { ts, txt: parts.join("||") };
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -93,7 +107,22 @@ export default {
       return jsonResp({
         service: "goblin-broker-telemetry",
         version: 2,
-        endpoints: { read: "/live_telemetry.json", ingest: "/ingest" }
+        endpoints: { read: "/live_telemetry.json", tooltips: "/tooltips.json", ingest: "/ingest" }
+      });
+    }
+
+    if (request.method === "GET" && url.pathname === "/tooltips.json") {
+      const cached = await env.TELEMETRY_KV.get("forever_tooltips_v1");
+      if (!cached) {
+        return jsonResp({ version: 1, updated_ts: Math.floor(Date.now() / 1000), count: 0, tooltips: {} }, 200, { "Cache-Control": "public, max-age=60" });
+      }
+      return new Response(cached, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=60",
+          ...CORS_READ_HEADERS
+        }
       });
     }
 
@@ -330,9 +359,53 @@ export default {
 
       await env.TELEMETRY_KV.put("live_telemetry_v2", JSON.stringify(merged));
 
+      // Merge crowdsourced live WoW: Forever in-game tooltips into separate KV key
+      let updatedTooltips = 0;
+      if (incoming.tooltips && typeof incoming.tooltips === "object" && !Array.isArray(incoming.tooltips)) {
+        const incEntries = Object.entries(incoming.tooltips);
+        if (incEntries.length > 0) {
+          let tipStore = { version: 1, updated_ts: nowSec, count: 0, tooltips: {} };
+          let prevTipText = null;
+          try {
+            prevTipText = await env.TELEMETRY_KV.get("forever_tooltips_v1");
+          } catch {
+            prevTipText = null;
+          }
+          if (prevTipText) {
+            try {
+              const parsedT = JSON.parse(prevTipText);
+              if (parsedT && parsedT.tooltips && typeof parsedT.tooltips === "object") {
+                tipStore.tooltips = parsedT.tooltips;
+              }
+            } catch {}
+          }
+          for (const [tid, rawTip] of incEntries) {
+            if (!/^\d{1,7}$/.test(tid)) continue;
+            const cleanTip = sanitizeTooltip(rawTip, nowSec);
+            if (!cleanTip) continue;
+            const prevT = tipStore.tooltips[tid];
+            if (!prevT || cleanTip.ts >= (prevT.ts || 0) || prevT.txt !== cleanTip.txt) {
+              tipStore.tooltips[tid] = cleanTip;
+              updatedTooltips++;
+            }
+          }
+          if (updatedTooltips > 0) {
+            const allTips = Object.entries(tipStore.tooltips);
+            if (allTips.length > MAX_TOOLTIPS) {
+              allTips.sort((a, b) => (b[1].ts || 0) - (a[1].ts || 0));
+              tipStore.tooltips = Object.fromEntries(allTips.slice(0, MAX_TOOLTIPS));
+            }
+            tipStore.updated_ts = nowSec;
+            tipStore.count = Object.keys(tipStore.tooltips).length;
+            await env.TELEMETRY_KV.put("forever_tooltips_v1", JSON.stringify(tipStore));
+          }
+        }
+      }
+
       return jsonResp({
         ok: true,
         updated_items: updatedCount,
+        updated_tooltips: updatedTooltips,
         total_items: merged.items_count,
         fresh_15m: fresh15m
       });
