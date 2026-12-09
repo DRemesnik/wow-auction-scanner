@@ -114,16 +114,21 @@
   .hero {
     min-height: 112vh; padding: 116px 0 88px;
     display: flex; flex-direction: column; align-items: center; text-align: center;
-    position: relative;
+    position: relative; overflow: hidden;
     background: #000000;
+  }
+  .hero::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 220px;
+    background: linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,0.85) 68%, #000000 100%);
+    pointer-events: none; z-index: 1;
   }
   /* Nano Banana 3 Studio Optical Glass Ribbon Backplate */
   .hero-ribbon-bg {
-    position: absolute; left: 50%; top: 58%; transform: translate(-50%, -50%);
+    position: absolute; left: 50%; top: 54%; transform: translate(-50%, -50%);
     width: min(1720px, 128vw); height: auto; pointer-events: none; z-index: 0;
-    opacity: 0.78; mix-blend-mode: screen;
-    -webkit-mask-image: radial-gradient(ellipse 76% 68% at 50% 50%, #000 38%, transparent 92%);
-    mask-image: radial-gradient(ellipse 76% 68% at 50% 50%, #000 38%, transparent 92%);
+    opacity: 0.72; mix-blend-mode: screen;
+    -webkit-mask-image: radial-gradient(ellipse 74% 62% at 50% 48%, #000 32%, transparent 88%);
+    mask-image: radial-gradient(ellipse 74% 62% at 50% 48%, #000 32%, transparent 88%);
     will-change: transform;
   }
   .hero > .wrap { position: relative; z-index: 2; }
@@ -645,19 +650,24 @@
     padding: 140px 0 160px; text-align: center;
     background: #000000;
   }
+  .climax-sec::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 1;
+    background: radial-gradient(620px 260px at 50% 48%, rgba(0, 0, 0, 0.84) 0%, rgba(0, 0, 0, 0.42) 55%, transparent 88%);
+  }
   .climax-ribbon-bg {
-    position: absolute; left: 50%; top: 55%; transform: translate(-50%, -50%) scaleX(-1);
+    position: absolute; left: 50%; top: 64%; transform: translate(-50%, -50%) scaleX(-1);
     width: min(1440px, 115vw); height: auto; pointer-events: none; z-index: 0;
-    opacity: 0.42; mix-blend-mode: screen;
-    -webkit-mask-image: radial-gradient(ellipse 70% 62% at 50% 50%, #000 25%, transparent 88%);
-    mask-image: radial-gradient(ellipse 70% 62% at 50% 50%, #000 25%, transparent 88%);
+    opacity: 0.24; mix-blend-mode: screen;
+    -webkit-mask-image: radial-gradient(ellipse 72% 58% at 50% 50%, #000 20%, transparent 84%);
+    mask-image: radial-gradient(ellipse 72% 58% at 50% 50%, #000 20%, transparent 84%);
   }
   .climax-sec > .wrap { position: relative; z-index: 2; }
   .climax-sec h2 {
     font-size: clamp(44px, 6.4vw, 84px); font-weight: 700; letter-spacing: -0.045em; line-height: 1.03;
   }
   .climax-sec p {
-    margin: 20px auto 34px; max-width: 560px; font-size: 19px; line-height: 1.48; color: var(--muted);
+    margin: 20px auto 34px; max-width: 560px; font-size: 19px; line-height: 1.48; color: rgba(245, 245, 247, 0.78);
+    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.9);
   }
 
   footer {
@@ -811,7 +821,7 @@
       </p>
       <div class="hero-actions">
         <a class="btn-apple btn-apple-primary" data-i18n="cta_term" href="app/">Открыть живой терминал</a>
-        <a class="btn-apple btn-apple-ghost" data-i18n="cta_addon" href="https://github.com/DRemesnik/wow-auction-scanner/releases/latest" target="_blank" rel="noopener">Скачать ForeverSniper v4.0.0</a>
+        <a class="btn-apple btn-apple-ghost" data-i18n="cta_addon" href="https://github.com/DRemesnik/wow-auction-scanner/releases/latest" target="_blank" rel="noopener">Скачать ForeverSniper v4.0.1</a>
       </div>
 
       <div class="live-telemetry-bar mono" id="livePulsePill">
@@ -1007,7 +1017,7 @@
 
       <div class="bento-grid">
         <div class="bento-card span-6 bento-glow-c bento-reveal">
-          <div class="bento-lbl" data-i18n="b1_l">ForeverSniper v4.0.0 · Внутриигровой радар</div>
+          <div class="bento-lbl" data-i18n="b1_l">ForeverSniper v4.0.1 · Внутриигровой радар</div>
           <div class="bento-big mono" data-count="120" data-suffix="ms">120ms</div>
           <div class="bento-sub" data-i18n-html="b1_s">Средний Scan RTT в игре и <b>12ms</b> реакция интерфейса. Замеряет реальный выкуп <code>vDrain</code>, стены +5%/+15% и WinRate в гонке.</div>
         </div>
@@ -1074,7 +1084,7 @@
       <p data-i18n="climax_p">Бесплатно и с открытым кодом. Открой живой терминал прямо в браузере или установи аддон ForeverSniper v4.0.1.</p>
       <div class="hero-actions">
         <a class="btn-apple btn-apple-primary" data-i18n="cta_term" href="app/">Открыть живой терминал</a>
-        <a class="btn-apple btn-apple-ghost" data-i18n="cta_addon" href="https://github.com/DRemesnik/wow-auction-scanner/releases/latest" target="_blank" rel="noopener">Скачать ForeverSniper v4.0.0</a>
+        <a class="btn-apple btn-apple-ghost" data-i18n="cta_addon" href="https://github.com/DRemesnik/wow-auction-scanner/releases/latest" target="_blank" rel="noopener">Скачать ForeverSniper v4.0.1</a>
       </div>
     </div>
   </section>
@@ -1873,7 +1883,7 @@ const I18N = {
     hero_h1: 'Квантовый терминал.<br />Для аукциона WoW.',
     hero_sub: 'Миллисекундный радар в игре и 90-дневная аналитика в браузере. Реальные сделки в минуту, время сбыта и арбитраж — в одном стеклянном интерфейсе.',
     cta_term: 'Открыть живой терминал',
-    cta_addon: 'Скачать ForeverSniper v4.0.0',
+    cta_addon: 'Скачать ForeverSniper v4.0.1',
     live_realm: 'EU Орда · House 113',
     hero_drag_hint: '↔ Потяни, чтобы повернуть 3D',
     st_kicker: 'LIVE TELEMETRY · EU ОРДА · HOUSE 113',
@@ -1894,7 +1904,7 @@ const I18N = {
     scen_snipe: 'Луноткань (−18%)',
     bento_h2: 'Создан для скорости.<br />Проверен на живом сервере.',
     bento_p: 'Никакой магии и «интуиции» — только замеры из стакана EU Орда и математика.',
-    b1_l: 'ForeverSniper v4.0.0 · Внутриигровой радар',
+    b1_l: 'ForeverSniper v4.0.1 · Внутриигровой радар',
     b1_s: 'Средний Scan RTT в игре и <b>12ms</b> реакция интерфейса. Замеряет реальный выкуп <code>vDrain</code>, стены +5%/+15% и WinRate в гонке.',
     b2_l: 'Реальный оборот · Пик на EU Орде',
     b2_s: 'Отделяет мгновенный сбыт (<code>⚡ ~12м</code>) от мёртвых лотов, которые висят сутками.',
@@ -1933,7 +1943,7 @@ const I18N = {
     hero_h1: 'Quantum terminal.<br />Built for WoW AH.',
     hero_sub: 'Millisecond in-game radar paired with 90-day browser analytics. Real units per minute, time-to-sell, and craft arbitrage — inside one glass interface.',
     cta_term: 'Open Live Terminal',
-    cta_addon: 'Download ForeverSniper v4.0.0',
+    cta_addon: 'Download ForeverSniper v4.0.1',
     live_realm: 'EU Horde · House 113',
     hero_drag_hint: '↔ Drag to rotate 3D',
     st_kicker: 'LIVE TELEMETRY · EU HORDE · HOUSE 113',
@@ -1954,7 +1964,7 @@ const I18N = {
     scen_snipe: 'Mooncloth (−18%)',
     bento_h2: 'Built for speed.<br />Proven on a live realm.',
     bento_p: 'Zero guesswork or “gut feeling” — pure EU Horde order-book telemetry and math.',
-    b1_l: 'ForeverSniper v4.0.0 · In-Game Radar',
+    b1_l: 'ForeverSniper v4.0.1 · In-Game Radar',
     b1_s: 'Average in-game Scan RTT with <b>12ms</b> UI response. Measures live buyout flow <code>vDrain</code>, +5%/+15% walls, and race WinRate.',
     b2_l: 'Real Liquidity · Peak on EU Horde',
     b2_s: 'Separates instant flips (<code>⚡ ~12m</code>) from dead listings that sit unsold for days.',
