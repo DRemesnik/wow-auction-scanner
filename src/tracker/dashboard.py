@@ -3703,6 +3703,16 @@ function renderBatchAndSniperCalc(item) {{
   }});
 }}
 
+function matchesSearch(name, itemId, query) {{
+  if (!query) return true;
+  const idStr = String(itemId);
+  if (idStr.includes(query)) return true;
+  const hay = (name || "").toLowerCase();
+  if (hay.includes(query)) return true;
+  const tokens = query.split(/\s+/).filter(Boolean);
+  return tokens.length > 1 && tokens.every(t => hay.includes(t) || idStr.includes(t));
+}}
+
 function renderExtraCatalogMatches(query, shownIds) {{
   const box = document.getElementById("extraSearchResults");
   if (!box) return;
@@ -3715,7 +3725,7 @@ function renderExtraCatalogMatches(query, shownIds) {{
   for (const [idStr, arr] of Object.entries(EXTRA_CATALOG)) {{
     if (shownIds.has(Number(idStr))) continue;
     const nm = (arr[0] || "");
-    if (nm.toLowerCase().includes(query) || idStr.includes(query)) {{
+    if (matchesSearch(nm, idStr, query)) {{
       hits.push({{ id: idStr, name: nm, qual: arr[2] || "COMMON" }});
       if (hits.length >= 12) break;
     }}
@@ -3755,7 +3765,7 @@ function renderTable() {{
   const filtered = ITEMS.filter(it =>
     (currentView === "ALL" || currentView === "signals"
       ? (currentView !== "signals" || ["КРАФТИТЬ", "СКУПКА", "ВЫГОДНО"].includes(it.signal))
-      : (currentView === "overview" ? it.group !== "Весь рынок" : it.group === currentView)) &&
+      : (currentView === "overview" ? (Boolean(currentQuery) || it.group !== "Весь рынок") : it.group === currentView)) &&
     (!onlyFavs || FAVORITES.has(it.item_id)) &&
     (!onlyLive || (it._live && it._live.p1 > 0)) &&
     (!onlyCraftable || it.is_craftable) &&
@@ -3765,7 +3775,7 @@ function renderTable() {{
     (activeScenario !== "craft" || (it.is_craftable && it.craft_profit !== null && it.craft_profit > 0 && it.liquidity !== "Низкая")) &&
     (activeScenario !== "dip7d" || (it.trend_pct !== null && it.trend_pct <= -5 && it.liquidity !== "Низкая")) &&
     (activeScenario !== "pump7d" || (it.trend_pct !== null && it.trend_pct >= 25 && it.avail >= 10)) &&
-    (!currentQuery || it.name_ru.toLowerCase().includes(currentQuery) || String(it.item_id).includes(currentQuery))
+    matchesSearch(it.name_ru, it.item_id, currentQuery)
   ).sort((a, b) => {{
     if (activeScenario === "sniper") {{
       const sa = (a._live && a._live.sniperScore ? a._live.sniperScore : 0) + (a._live && a._live.vDrain ? Math.min(40, Math.log10(a._live.vDrain + 1) * 15) : 0) + (a.score || 0) * 0.3;
@@ -4278,7 +4288,7 @@ function renderLiveScanView() {{
     if (liveFilterMode === "sniper" && !(r.dipsTotal > 0 || (r.sniperScore || 0) >= 35 || r.winRate !== null)) return false;
     if (liveFilterMode === "craft" && !r.is_craftable) return false;
     if (liveFilterMode === "fav" && !FAVORITES.has(r.item_id)) return false;
-    if (currentQuery && !r.name_ru.toLowerCase().includes(currentQuery) && !String(r.item_id).includes(currentQuery)) return false;
+    if (currentQuery && !matchesSearch(r.name_ru, r.item_id, currentQuery)) return false;
     return true;
   }}).sort((a, b) => {{
     const va = a[liveSortKey], vb = b[liveSortKey];
