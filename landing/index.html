@@ -164,7 +164,9 @@
   .hero-tilt.dragging { cursor: grabbing; }
   .display-bezel {
     position: relative; border-radius: 22px; padding: 9px;
-    background: linear-gradient(180deg, rgba(255,255,255,0.24), rgba(255,255,255,0.05) 36%, rgba(255,255,255,0.11));
+    background:
+      linear-gradient(180deg, rgba(255,255,255,0.22), rgba(255,255,255,0.04) 36%, rgba(255,255,255,0.10)),
+      #05070B;
     box-shadow:
       0 48px 130px rgba(0, 0, 0, 0.96),
       0 -18px 90px rgba(56, 189, 248, 0.14),
@@ -1160,9 +1162,9 @@ gsap.from('.hero-kicker, .hero h1, .hero-sub, .hero-actions', {
   y: 26, opacity: 0, duration: 0.85, stagger: 0.09, ease: 'power3.out'
 });
 gsap.fromTo('#heroBezel',
-  { rotateX: 15, scale: 0.90, y: 36, opacity: 0.85 },
+  { rotateX: 15, scale: 0.90, y: 36 },
   {
-    rotateX: 0, scale: 1.0, y: 0, opacity: 1, ease: 'none',
+    rotateX: 0, scale: 1.0, y: 0, ease: 'none',
     scrollTrigger: { trigger: '.hero', start: 'top top', end: '70% top', scrub: 0.6 }
   }
 );
