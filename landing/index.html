@@ -18,9 +18,10 @@
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2305070B'/%3E%3Cpath d='M16 4L27 16L16 28L5 16Z' fill='none' stroke='%2338BDF8' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='16' r='4.2' fill='%2334D399'/%3E%3C/svg%3E" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet" />
 <style>
   :root {
+    --font-display: "Manrope", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
     --bg: #000000;
     --surface: #0D0F14;
     --surface-2: #141720;
@@ -137,8 +138,9 @@
     margin-bottom: 12px;
   }
   .hero h1 {
-    font-size: clamp(48px, 7.2vw, 92px); font-weight: 700;
-    line-height: 1.02; letter-spacing: -0.045em; color: #FFFFFF;
+    font-family: var(--font-display);
+    font-size: clamp(48px, 7.2vw, 92px); font-weight: 800;
+    line-height: 1.01; letter-spacing: -0.045em; color: #FFFFFF;
     max-width: 960px; margin-inline: auto;
   }
   .hero-sub {
@@ -191,8 +193,60 @@
     mix-blend-mode: screen;
     transition: opacity 0.25s ease;
   }
+  /* Live 60fps Liquid Obsidian WebGL Shader Canvas (with graceful ribbon fallback) */
+  .obsidian-shader-canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    pointer-events: none; z-index: 0; display: block;
+    opacity: 0; transition: opacity 0.9s ease;
+  }
+  .obsidian-shader-canvas.ready { opacity: 1; }
+  .hero-ribbon-bg.shader-active { opacity: 0 !important; }
+  .climax-ribbon-bg.shader-active { opacity: 0 !important; }
+
+  /* Subtle Live Radar Scanline + Real Worker Market Tape inside Hero Terminal */
+  .hero-scan-beam {
+    position: absolute; top: 0; bottom: 0; width: 22%; left: -24%;
+    background: linear-gradient(90deg, transparent, rgba(56, 189, 248, 0.055) 50%, rgba(52, 211, 153, 0.09) 85%, transparent);
+    pointer-events: none; z-index: 3;
+    animation: heroRadarSweep 7.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+  @keyframes heroRadarSweep {
+    0% { transform: translateX(0); opacity: 0; }
+    12% { opacity: 1; }
+    82% { opacity: 0.7; }
+    100% { transform: translateX(580%); opacity: 0; }
+  }
+  .hero-live-tape {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 30px; z-index: 5;
+    display: flex; align-items: center; overflow: hidden;
+    background: linear-gradient(90deg, rgba(5, 8, 14, 0.92) 0%, rgba(7, 11, 19, 0.86) 50%, rgba(5, 8, 14, 0.92) 100%);
+    border-top: 1px solid rgba(56, 189, 248, 0.20);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    pointer-events: none;
+  }
+  .hero-tape-badge {
+    flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px;
+    padding: 0 11px; height: 100%; font-size: 10px; font-weight: 700; letter-spacing: 0.08em;
+    color: var(--emerald); background: rgba(5, 8, 14, 0.96);
+    border-right: 1px solid rgba(255, 255, 255, 0.08); z-index: 2;
+  }
+  .hero-tape-track {
+    display: flex; align-items: center; gap: 26px; white-space: nowrap;
+    padding-left: 18px; font-size: 11px; color: rgba(245, 245, 247, 0.86);
+    animation: heroTapeScroll 34s linear infinite;
+    will-change: transform;
+  }
+  @keyframes heroTapeScroll {
+    0% { transform: translateX(0); }
+    100% { transform: translateX(-50%); }
+  }
+  .tape-chip { display: inline-flex; align-items: center; gap: 6px; }
+  .tape-nm { color: #F5F5F7; font-weight: 600; }
+  .tape-pr { color: var(--cyan); font-weight: 600; }
+  .tape-vd { color: var(--emerald); font-weight: 600; }
+  .tape-sp { color: var(--amber); font-weight: 600; }
   .hero-drag-hint {
-    position: absolute; bottom: 14px; right: 16px; z-index: 6;
+    position: absolute; bottom: 40px; right: 14px; z-index: 6;
     display: inline-flex; align-items: center; gap: 6px;
     padding: 6px 12px; border-radius: 999px;
     font-size: 11px; font-weight: 600; color: rgba(245, 245, 247, 0.88);
@@ -250,6 +304,7 @@
     50% { opacity: 0.45; transform: scale(0.8); }
   }
   .statement-text {
+    font-family: var(--font-display);
     font-size: clamp(26px, 3.2vw, 44px); font-weight: 700;
     line-height: 1.18; letter-spacing: -0.032em;
   }
@@ -577,7 +632,7 @@
     font-size: 11.5px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase;
     color: rgba(245, 245, 247, 0.56); margin-bottom: 14px;
   }
-  .bento-head h2 { font-size: clamp(34px, 4.8vw, 56px); font-weight: 700; letter-spacing: -0.04em; line-height: 1.06; color: #FFFFFF; }
+  .bento-head h2 { font-family: var(--font-display); font-size: clamp(34px, 4.8vw, 56px); font-weight: 800; letter-spacing: -0.04em; line-height: 1.06; color: #FFFFFF; }
   .bento-head p { margin-top: 14px; font-size: 17.5px; color: var(--muted); line-height: 1.48; }
 
   .bento-grid {
@@ -609,7 +664,8 @@
   .span-4 { grid-column: span 4; }
   .bento-lbl { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: rgba(245,245,247,0.46); }
   .bento-big {
-    font-size: clamp(44px, 5vw, 66px); font-weight: 700; letter-spacing: -0.045em; line-height: 1.02;
+    font-family: var(--font-display);
+    font-size: clamp(44px, 5vw, 66px); font-weight: 800; letter-spacing: -0.045em; line-height: 1.02;
     color: #FFFFFF; margin: 14px 0 12px;
   }
   .bento-sub { font-size: 14.5px; line-height: 1.5; color: var(--muted); max-width: 390px; }
@@ -666,7 +722,8 @@
   }
   .climax-sec > .wrap { position: relative; z-index: 2; }
   .climax-sec h2 {
-    font-size: clamp(44px, 6.4vw, 84px); font-weight: 700; letter-spacing: -0.045em; line-height: 1.03;
+    font-family: var(--font-display);
+    font-size: clamp(44px, 6.4vw, 84px); font-weight: 800; letter-spacing: -0.045em; line-height: 1.03;
   }
   .climax-sec p {
     margin: 20px auto 34px; max-width: 560px; font-size: 19px; line-height: 1.48; color: rgba(245, 245, 247, 0.78);
@@ -813,8 +870,9 @@
 </header>
 
 <main id="top">
-  <!-- ACT 1: APPLE PRODUCT HERO + NANO BANANA 3 OPTICAL GLASS RIBBON -->
+  <!-- ACT 1: APPLE PRODUCT HERO + LIVE 60FPS LIQUID OBSIDIAN WEBGL -->
   <section class="hero" id="heroSec">
+    <canvas class="obsidian-shader-canvas" id="heroShaderCanvas" aria-hidden="true"></canvas>
     <img class="hero-ribbon-bg" id="heroRibbonBg" src="assets/obsidian_ribbon_bg.jpg" alt="" aria-hidden="true" />
     <div class="wrap" style="width:100%;">
       <div class="hero-kicker" data-i18n="hero_kicker">Goblin Broker: Forever · EU Орда</div>
@@ -843,8 +901,22 @@
           <div class="display-bezel" id="heroBezel">
             <div class="display-screen">
               <img src="assets/ui_overview.png" alt="Goblin Broker: Forever — Обзор рынка v4.0" />
+              <div class="hero-scan-beam" aria-hidden="true"></div>
               <div class="hero-glare" id="heroGlare"></div>
               <div class="hero-drag-hint mono" id="heroDragHint" data-i18n="hero_drag_hint">↔ Потяни, чтобы повернуть 3D</div>
+              <div class="hero-live-tape mono" id="heroLiveTape" aria-hidden="true">
+                <span class="hero-tape-badge"><span class="kicker-dot"></span> LIVE TAPE</span>
+                <div class="hero-tape-track" id="heroTapeTrack">
+                  <span class="tape-chip"><span class="tape-nm">Луноткань</span> <span class="tape-pr">69g 79s</span> <span class="tape-vd">14.2/m</span></span>
+                  <span class="tape-chip"><span class="tape-nm">Рунная ткань</span> <span class="tape-pr">4s 90c</span> <span class="tape-vd">107.2/m</span></span>
+                  <span class="tape-chip"><span class="tape-nm">Черный лотос</span> <span class="tape-pr">142g</span> <span class="tape-sp">⚡ DIP −12%</span></span>
+                  <span class="tape-chip"><span class="tape-nm">Субстанция воды</span> <span class="tape-pr">7g 37s</span> <span class="tape-vd">24.8/m</span></span>
+                  <span class="tape-chip"><span class="tape-nm">Луноткань</span> <span class="tape-pr">69g 79s</span> <span class="tape-vd">14.2/m</span></span>
+                  <span class="tape-chip"><span class="tape-nm">Рунная ткань</span> <span class="tape-pr">4s 90c</span> <span class="tape-vd">107.2/m</span></span>
+                  <span class="tape-chip"><span class="tape-nm">Черный лотос</span> <span class="tape-pr">142g</span> <span class="tape-sp">⚡ DIP −12%</span></span>
+                  <span class="tape-chip"><span class="tape-nm">Субстанция воды</span> <span class="tape-pr">7g 37s</span> <span class="tape-vd">24.8/m</span></span>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -1079,8 +1151,9 @@
     </div>
   </section>
 
-  <!-- ACT 5: APPLE CLIMAX CTA -->
+  <!-- ACT 5: APPLE CLIMAX CTA + DISTINCT HORIZON CAUSTIC SHADER -->
   <section class="climax-sec" id="climaxSec">
+    <canvas class="obsidian-shader-canvas" id="climaxShaderCanvas" aria-hidden="true"></canvas>
     <img class="climax-ribbon-bg" id="climaxRibbonBg" src="assets/obsidian_ribbon_bg.jpg" alt="" aria-hidden="true" />
     <div class="wrap">
       <h2 data-i18n="climax_h2">Попробуй сам.</h2>
@@ -1862,10 +1935,197 @@ if (scScreen && lb && lbImg) {
           bp.textContent = maxDrainPerMin.toFixed(1) + I18N[currentLang].unit_pm;
         }
       }
+
+      // Hydrate Hero Live Tape with real top-velocity items from Cloudflare Worker
+      const TAPE_NAMES = {
+        '14342': ['Луноткань', 'Mooncloth'],
+        '14047': ['Рунная ткань', 'Runecloth'],
+        '14048': ['Рулон рунной ткани', 'Bolt of Runecloth'],
+        '13468': ['Черный лотос', 'Black Lotus'],
+        '12360': ['Арканитовый слиток', 'Arcanite Bar'],
+        '12363': ['Чародейный кристалл', 'Arcane Crystal'],
+        '7078':  ['Субстанция огня', 'Essence of Fire'],
+        '7080':  ['Субстанция воды', 'Essence of Water'],
+        '7076':  ['Субстанция земли', 'Essence of Earth'],
+        '7082':  ['Субстанция воздуха', 'Essence of Air'],
+        '12808': ['Субстанция нежити', 'Essence of Undeath'],
+        '16203': ['Вел. вечная субстанция', 'Greater Eternal Essence'],
+        '16204': ['Пыль иллюзий', 'Illusion Dust'],
+        '13464': ['Золотой сансам', 'Golden Sansam'],
+        '13465': ['Горный серебряный шалфей', 'Mountain Silversage'],
+        '13463': ['Снолист', 'Dreamfoil'],
+        '13466': ['Чумоцвет', 'Plaguebloom'],
+        '13467': ['Ледяной зев', 'Icecap'],
+        '12803': ['Субстанция жизни', 'Living Essence'],
+        '12359': ['Ториевый слиток', 'Thorium Bar'],
+        '14256': ['Ткань Скверны', 'Felcloth']
+      };
+      const fmtG = c => {
+        const n = Math.max(0, Math.round(Number(c) || 0));
+        const g = Math.floor(n / 10000), s = Math.floor((n % 10000) / 100), cp = n % 100;
+        if (g >= 10) return g + 'g';
+        if (g > 0) return g + 'g ' + String(s).padStart(2, '0') + 's';
+        return s + 's ' + String(cp).padStart(2, '0') + 'c';
+      };
+      const liveList = Object.entries(itemsObj)
+        .map(([id, rec]) => ({ id, p1: Number(rec.p1 || 0), vd: Number(rec.vDrain || 0) / 60, sp: Number(rec.spreadPct || 0) }))
+        .filter(x => x.p1 > 0 && (x.vd >= 0.4 || x.sp >= 8))
+        .sort((a, b) => (b.vd * 4 + (TAPE_NAMES[b.id] ? 30 : 0)) - (a.vd * 4 + (TAPE_NAMES[a.id] ? 30 : 0)))
+        .slice(0, 8);
+      const tapeTrack = document.getElementById('heroTapeTrack');
+      if (tapeTrack && liveList.length >= 3) {
+        const isEn = currentLang === 'en';
+        const chips = liveList.map(x => {
+          const nm = TAPE_NAMES[x.id] ? TAPE_NAMES[x.id][isEn ? 1 : 0] : ('#' + x.id);
+          const stat = x.sp >= 12
+            ? `<span class="tape-sp">⚡ +${x.sp.toFixed(0)}% SPREAD</span>`
+            : `<span class="tape-vd">${x.vd.toFixed(1)}/m</span>`;
+          return `<span class="tape-chip"><span class="tape-nm">${nm}</span> <span class="tape-pr">${fmtG(x.p1)}</span> ${stat}</span>`;
+        }).join('');
+        tapeTrack.innerHTML = chips + chips;
+      }
       break;
     } catch (_) { /* silent fallback to verified defaults */ }
   }
 })();
+
+// 60fps Liquid Obsidian WebGL Shader Engine (Hero silk wave + distinct Climax horizon caustic)
+(function initObsidianWebGL() {
+  if (prefersReducedMotion) return;
+  const VS = `attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }`;
+  const FS = `
+    precision mediump float;
+    uniform vec2 u_res;
+    uniform float u_time;
+    uniform vec2 u_mouse;
+    uniform float u_mode;
+    void main() {
+      vec2 uv = gl_FragCoord.xy / u_res.xy;
+      vec2 p = (gl_FragCoord.xy - 0.5 * u_res.xy) / min(u_res.x, u_res.y);
+      vec2 m = (u_mouse - 0.5) * vec2(0.55, -0.35);
+      float t = u_time * 0.28;
+      vec3 col = vec3(0.0);
+
+      if (u_mode < 0.5) {
+        // Hero: Sculpted dark liquid obsidian silk ribbons with cyan & emerald caustics
+        vec2 q = p - m * 0.35;
+        float w1 = sin(q.x * 2.1 + t + sin(q.y * 1.8 - t * 0.7) * 0.85);
+        float w2 = cos(q.x * 3.2 - t * 0.8 + q.y * 2.4 + w1 * 0.65);
+        float ridge1 = exp(-abs(q.y + 0.08 + 0.22 * w1) * 7.5);
+        float ridge2 = exp(-abs(q.y - 0.10 + 0.18 * w2) * 10.5);
+        float spec = pow(max(0.0, ridge1 * 0.85 + ridge2 * 0.65), 2.4);
+        vec3 obsidian = vec3(0.03, 0.055, 0.085) * (ridge1 + ridge2 * 0.7);
+        vec3 cyanRim = vec3(0.22, 0.74, 0.97) * spec * 0.52;
+        vec3 emeraldRim = vec3(0.20, 0.83, 0.60) * pow(ridge2, 3.2) * 0.36;
+        float vig = smoothstep(1.35, 0.18, length(p * vec2(0.82, 1.15)));
+        col = (obsidian + cyanRim + emeraldRim) * vig;
+      } else {
+        // Climax: Calm horizontal titanium-cyan caustic horizon (distinct from Hero)
+        vec2 q = p - m * 0.20;
+        float wave = sin(q.x * 2.6 + t * 0.9) * 0.06 + cos(q.x * 4.4 - t * 0.6) * 0.025;
+        float horizon = exp(-abs(q.y + 0.16 + wave) * 9.0);
+        float mist = exp(-abs(q.y + 0.14) * 3.2) * 0.24;
+        vec3 silver = vec3(0.68, 0.78, 0.88) * pow(horizon, 2.2) * 0.30;
+        vec3 cyanGlow = vec3(0.22, 0.74, 0.97) * (horizon * 0.26 + mist * 0.35);
+        float vig = smoothstep(1.30, 0.15, length(p * vec2(0.75, 1.25)));
+        col = (silver + cyanGlow) * vig;
+      }
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `;
+
+  function mountShader(canvasId, fallbackId, modeVal) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return;
+    const gl = canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, powerPreference: 'low-power' });
+    if (!gl) return;
+    const compile = (type, src) => {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      return gl.getShaderParameter(sh, gl.COMPILE_STATUS) ? sh : null;
+    };
+    const vs = compile(gl.VERTEX_SHADER, VS);
+    const fs = compile(gl.FRAGMENT_SHADER, FS);
+    if (!vs || !fs) return;
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return;
+    gl.useProgram(prog);
+
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, 'p');
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+    const uRes = gl.getUniformLocation(prog, 'u_res');
+    const uTime = gl.getUniformLocation(prog, 'u_time');
+    const uMouse = gl.getUniformLocation(prog, 'u_mouse');
+    const uMode = gl.getUniformLocation(prog, 'u_mode');
+    gl.uniform1f(uMode, modeVal);
+
+    let mx = 0.5, my = 0.5, tx = 0.5, ty = 0.5, visible = true, rafId = 0;
+    const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+      const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w; canvas.height = h;
+        gl.viewport(0, 0, w, h);
+      }
+    };
+    resize();
+    window.addEventListener('resize', resize, { passive: true });
+    if (hasFinePointer && !isTouchDevice) {
+      window.addEventListener('pointermove', e => {
+        tx = e.clientX / Math.max(1, window.innerWidth);
+        ty = e.clientY / Math.max(1, window.innerHeight);
+      }, { passive: true });
+    }
+
+    const startTs = performance.now();
+    const render = now => {
+      if (!visible) { rafId = 0; return; }
+      mx += (tx - mx) * 0.06;
+      my += (ty - my) * 0.06;
+      gl.uniform2f(uRes, canvas.width, canvas.height);
+      gl.uniform1f(uTime, (now - startTs) * 0.001);
+      gl.uniform2f(uMouse, mx, my);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      rafId = requestAnimationFrame(render);
+    };
+
+    const io = new IntersectionObserver(entries => {
+      visible = entries[0].isIntersecting;
+      if (visible && !rafId) rafId = requestAnimationFrame(render);
+    }, { threshold: 0.01 });
+    io.observe(canvas);
+
+    canvas.classList.add('ready');
+    const fb = document.getElementById(fallbackId);
+    if (fb) fb.classList.add('shader-active');
+    rafId = requestAnimationFrame(render);
+  }
+
+  mountShader('heroShaderCanvas', 'heroRibbonBg', 0.0);
+  mountShader('climaxShaderCanvas', 'climaxRibbonBg', 1.0);
+})();
+
+// Subtle Tactile Magnetic Physics on Primary CTA Buttons (desktop fine-pointer only)
+if (hasFinePointer && !isTouchDevice && !prefersReducedMotion) {
+  document.querySelectorAll('.btn-apple-primary').forEach(btn => {
+    const qx = gsap.quickTo(btn, 'x', { duration: 0.35, ease: 'power3.out' });
+    const qy = gsap.quickTo(btn, 'y', { duration: 0.35, ease: 'power3.out' });
+    btn.addEventListener('pointermove', e => {
+      const r = btn.getBoundingClientRect();
+      qx(((e.clientX - r.left) / r.width - 0.5) * 8);
+      qy(((e.clientY - r.top) / r.height - 0.5) * 6);
+    }, { passive: true });
+    btn.addEventListener('pointerleave', () => { qx(0); qy(0); });
+  });
+}
 
 // Cursor-Tracking Specular Glow on Bento Cards
 document.querySelectorAll('.bento-card').forEach(card => {
