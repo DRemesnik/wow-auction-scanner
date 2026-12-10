@@ -113,15 +113,15 @@
      ACT 1: APPLE AIRPODS PRO MONUMENTAL PRODUCT HERO
      ========================================================================= */
   .hero {
-    min-height: 112vh; padding: 116px 0 88px;
+    min-height: 108vh; padding: 96px 0 80px;
     display: flex; flex-direction: column; align-items: center; text-align: center;
     position: relative; overflow: hidden;
     background: #000000;
   }
-  .hero > .wrap { position: relative; z-index: 2; }
+  .hero > .wrap { position: relative; z-index: 2; min-width: 0; max-width: 100%; }
   .hero-kicker {
     font-size: 14px; font-weight: 600; letter-spacing: 0.02em; color: var(--cyan);
-    margin-bottom: 12px;
+    margin-bottom: 10px;
   }
   .hero h1 {
     font-family: var(--font-display);
@@ -130,15 +130,15 @@
     max-width: 960px; margin-inline: auto;
   }
   .hero-sub {
-    margin: 18px auto 0; max-width: 640px;
-    font-size: clamp(18px, 2vw, 22px); line-height: 1.42; font-weight: 500; color: var(--muted);
+    margin: 16px auto 0; max-width: 640px;
+    font-size: clamp(18px, 2vw, 22px); line-height: 1.44; font-weight: 500; color: #A1A1AA;
     letter-spacing: -0.015em;
   }
-  .hero-actions { margin-top: 28px; display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; }
+  .hero-actions { margin-top: 24px; display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; }
 
   /* Floating Apple Hardware/Display Bezel holding REAL Product UI */
   .hero-stage-3d {
-    width: 100%; max-width: 1120px; margin: 54px auto 0;
+    width: 100%; max-width: 1120px; min-width: 0; margin: 38px auto 0;
     perspective: 1600px;
   }
   .hero-tilt {
@@ -206,9 +206,14 @@
     color: var(--emerald); background: rgba(5, 8, 14, 0.96);
     border-right: 1px solid rgba(255, 255, 255, 0.08); z-index: 2;
   }
+  .hero-tape-viewport {
+    flex: 1; min-width: 0; overflow: hidden; display: flex; align-items: center; height: 100%;
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 3%, #000 97%, transparent 100%);
+    mask-image: linear-gradient(90deg, transparent 0%, #000 3%, #000 97%, transparent 100%);
+  }
   .hero-tape-track {
-    display: flex; align-items: center; gap: 26px; white-space: nowrap;
-    padding-left: 18px; font-size: 11px; color: rgba(245, 245, 247, 0.86);
+    display: inline-flex; align-items: center; gap: 26px; white-space: nowrap;
+    padding-left: 14px; font-size: 11px; color: rgba(245, 245, 247, 0.86);
     animation: heroTapeScroll 34s linear infinite;
     will-change: transform;
   }
@@ -734,7 +739,11 @@
     .live-sep { display: none; }
     .live-telemetry-bar > span { padding: 1px 4px; }
 
-    .hero-stage-3d { margin-top: 28px; }
+    .hero-stage-3d { margin-top: 24px; }
+    .hero-drag-hint { display: none; }
+    .hero-live-tape { height: 26px; }
+    .hero-tape-badge { padding: 0 8px; font-size: 9px; }
+    .hero-tape-track { font-size: 10px; gap: 18px; }
     .display-bezel { padding: 5px; border-radius: 14px; }
     .display-screen { border-radius: 10px; }
 
@@ -814,7 +823,7 @@
   <div class="nav-inner">
     <a class="brand" href="#top">
       <span>Goblin Broker</span>
-      <span class="brand-ver mono">v4.0</span>
+      <span class="brand-ver mono">v4.0.1</span>
     </a>
     <div class="nav-right">
       <nav class="nav-links">
@@ -868,15 +877,17 @@
               <div class="hero-drag-hint mono" id="heroDragHint" data-i18n="hero_drag_hint">↔ Потяни, чтобы повернуть 3D</div>
               <div class="hero-live-tape mono" id="heroLiveTape" aria-hidden="true">
                 <span class="hero-tape-badge"><span class="kicker-dot"></span> LIVE TAPE</span>
-                <div class="hero-tape-track" id="heroTapeTrack">
-                  <span class="tape-chip"><span class="tape-nm">Луноткань</span> <span class="tape-pr">69g 79s</span> <span class="tape-vd">14.2/m</span></span>
-                  <span class="tape-chip"><span class="tape-nm">Рунная ткань</span> <span class="tape-pr">4s 90c</span> <span class="tape-vd">107.2/m</span></span>
-                  <span class="tape-chip"><span class="tape-nm">Черный лотос</span> <span class="tape-pr">142g</span> <span class="tape-sp">⚡ DIP −12%</span></span>
-                  <span class="tape-chip"><span class="tape-nm">Субстанция воды</span> <span class="tape-pr">7g 37s</span> <span class="tape-vd">24.8/m</span></span>
-                  <span class="tape-chip"><span class="tape-nm">Луноткань</span> <span class="tape-pr">69g 79s</span> <span class="tape-vd">14.2/m</span></span>
-                  <span class="tape-chip"><span class="tape-nm">Рунная ткань</span> <span class="tape-pr">4s 90c</span> <span class="tape-vd">107.2/m</span></span>
-                  <span class="tape-chip"><span class="tape-nm">Черный лотос</span> <span class="tape-pr">142g</span> <span class="tape-sp">⚡ DIP −12%</span></span>
-                  <span class="tape-chip"><span class="tape-nm">Субстанция воды</span> <span class="tape-pr">7g 37s</span> <span class="tape-vd">24.8/m</span></span>
+                <div class="hero-tape-viewport">
+                  <div class="hero-tape-track" id="heroTapeTrack">
+                    <span class="tape-chip"><span class="tape-nm">Луноткань</span> <span class="tape-pr">69g 79s</span> <span class="tape-vd">14.2/m</span></span>
+                    <span class="tape-chip"><span class="tape-nm">Рунная ткань</span> <span class="tape-pr">4s 90c</span> <span class="tape-vd">107.2/m</span></span>
+                    <span class="tape-chip"><span class="tape-nm">Черный лотос</span> <span class="tape-pr">142g</span> <span class="tape-sp">⚡ DIP −12%</span></span>
+                    <span class="tape-chip"><span class="tape-nm">Субстанция воды</span> <span class="tape-pr">7g 37s</span> <span class="tape-vd">24.8/m</span></span>
+                    <span class="tape-chip"><span class="tape-nm">Луноткань</span> <span class="tape-pr">69g 79s</span> <span class="tape-vd">14.2/m</span></span>
+                    <span class="tape-chip"><span class="tape-nm">Рунная ткань</span> <span class="tape-pr">4s 90c</span> <span class="tape-vd">107.2/m</span></span>
+                    <span class="tape-chip"><span class="tape-nm">Черный лотос</span> <span class="tape-pr">142g</span> <span class="tape-sp">⚡ DIP −12%</span></span>
+                    <span class="tape-chip"><span class="tape-nm">Субстанция воды</span> <span class="tape-pr">7g 37s</span> <span class="tape-vd">24.8/m</span></span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1172,15 +1183,17 @@ document.querySelectorAll('a[href^="#"]').forEach(a => {
   });
 });
 
-// Support direct deep-links (#statement, #showcase, #bento) cleanly
+// Support direct deep-links (#statement, #showcase, #compare, #bento, #onboarding) cleanly
 if (window.location.hash && window.location.hash.length > 1) {
   window.addEventListener('load', () => {
     const target = document.querySelector(window.location.hash);
     if (target) {
       setTimeout(() => {
-        smoothScrollTo(target, { immediate: true, offset: -40 });
-        ScrollTrigger.refresh();
-      }, 60);
+        ScrollTrigger.refresh(true);
+        const y = target.getBoundingClientRect().top + window.scrollY - 56;
+        smoothScrollTo(Math.max(0, y), { immediate: true });
+        ScrollTrigger.update();
+      }, 120);
     }
   });
 }
