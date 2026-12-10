@@ -131,26 +131,6 @@
     mask-image: radial-gradient(ellipse 74% 62% at 50% 48%, #000 32%, transparent 88%);
     will-change: transform;
   }
-  /* Z-Sandwiched Monumental Depth Wordmark (between z-scene and z-mid #heroBezel) */
-  .hero-depth-wordmark {
-    position: absolute; left: 50%; top: 43%; transform: translate(-50%, -50%);
-    font-size: clamp(4.8rem, min(14vw, 22vh), 13.5rem); font-weight: 800;
-    letter-spacing: -0.055em; line-height: 0.9; white-space: nowrap;
-    background: linear-gradient(180deg, rgba(255,255,255,0.075) 0%, rgba(56,189,248,0.035) 55%, rgba(0,0,0,0) 100%);
-    -webkit-background-clip: text; background-clip: text; color: transparent;
-    pointer-events: none; user-select: none; -webkit-user-select: none;
-    z-index: 1; will-change: transform, opacity;
-  }
-  /* Near-Lens Optical Obsidian Prisms Foreground Plane (z-near, RGBA WebP) */
-  .hero-near-glass {
-    position: absolute; inset: 0; width: 100%; height: 100%;
-    object-fit: cover; object-position: center;
-    pointer-events: none; user-select: none; -webkit-user-select: none;
-    z-index: 3; opacity: 0.95;
-    -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 82%, transparent 100%);
-    mask-image: linear-gradient(to bottom, #000 0%, #000 82%, transparent 100%);
-    will-change: transform;
-  }
   .hero > .wrap { position: relative; z-index: 2; }
   .hero-kicker {
     font-size: 14px; font-weight: 600; letter-spacing: 0.02em; color: var(--cyan);
@@ -684,13 +664,6 @@
     mask-image: radial-gradient(ellipse 72% 58% at 50% 50%, #000 20%, transparent 84%);
     will-change: transform;
   }
-  .climax-near-titanium {
-    position: absolute; inset: 0; width: 100%; height: 100%;
-    object-fit: cover; object-position: center bottom;
-    pointer-events: none; user-select: none; -webkit-user-select: none;
-    z-index: 3; opacity: 0.96;
-    will-change: transform;
-  }
   .climax-sec > .wrap { position: relative; z-index: 2; }
   .climax-sec h2 {
     font-size: clamp(44px, 6.4vw, 84px); font-weight: 700; letter-spacing: -0.045em; line-height: 1.03;
@@ -715,7 +688,6 @@
     .onboard-grid { grid-template-columns: 1fr; gap: 14px; }
     .compare-card { padding: 24px 20px; }
     .nav-links { display: none; }
-    .hero-near-glass, .climax-near-titanium, .hero-depth-wordmark { display: none; }
   }
 
   @media (max-width: 640px) {
@@ -841,11 +813,9 @@
 </header>
 
 <main id="top">
-  <!-- ACT 1: APPLE PRODUCT HERO + 3-PLANE 2.5D OBSIDIAN PARALLAX -->
+  <!-- ACT 1: APPLE PRODUCT HERO + NANO BANANA 3 OPTICAL GLASS RIBBON -->
   <section class="hero" id="heroSec">
     <img class="hero-ribbon-bg" id="heroRibbonBg" src="assets/obsidian_ribbon_bg.jpg" alt="" aria-hidden="true" />
-    <div class="hero-depth-wordmark" id="heroDepthWordmark" aria-hidden="true">FOREVER</div>
-    <img class="hero-near-glass" id="heroNearGlass" src="assets/parallax_hero_near.webp" alt="" aria-hidden="true" />
     <div class="wrap" style="width:100%;">
       <div class="hero-kicker" data-i18n="hero_kicker">Goblin Broker: Forever · EU Орда</div>
       <h1 data-i18n-html="hero_h1">Квантовый терминал.<br />Для аукциона WoW.</h1>
@@ -1109,10 +1079,9 @@
     </div>
   </section>
 
-  <!-- ACT 5: APPLE CLIMAX CTA + 3-PLANE 2.5D TITANIUM FINALE -->
+  <!-- ACT 5: APPLE CLIMAX CTA -->
   <section class="climax-sec" id="climaxSec">
     <img class="climax-ribbon-bg" id="climaxRibbonBg" src="assets/obsidian_ribbon_bg.jpg" alt="" aria-hidden="true" />
-    <img class="climax-near-titanium" id="climaxNearTitanium" src="assets/parallax_climax_near.webp" alt="" aria-hidden="true" />
     <div class="wrap">
       <h2 data-i18n="climax_h2">Попробуй сам.</h2>
       <p data-i18n="climax_p">Бесплатно и с открытым кодом. Открой живой терминал прямо в браузере или установи аддон ForeverSniper v4.0.1.</p>
@@ -1204,79 +1173,35 @@ const prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-re
 const hasFinePointer = window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 
 gsap.to('#heroRibbonBg', {
-  y: 84, scale: 1.12, ease: 'none',
+  y: 84, scale: 1.10, ease: 'none',
   scrollTrigger: {
     trigger: '.hero', start: 'top top', end: 'bottom top', scrub: 0.6,
     onUpdate: self => {
       const el = document.getElementById('heroRibbonBg');
       if (!el) return;
-      const b = self.progress * 3.5;
+      const b = self.progress * 3.0;
       el.style.filter = b < 0.15 ? 'none' : `blur(${b.toFixed(2)}px)`;
     }
   }
 });
 
-// 3-Plane 2.5D Parallax: z-title (sandwiched wordmark) + z-near (obsidian glass prisms)
 if (!prefersReducedMotion) {
-  gsap.to('#heroDepthWordmark', {
-    y: -96, opacity: 0.12, ease: 'none',
-    scrollTrigger: { trigger: '.hero', start: 'top top', end: 'bottom top', scrub: 0.6 }
-  });
-  gsap.fromTo('#heroNearGlass',
-    { y: 0, scale: 1.0 },
-    {
-      y: -175, scale: 1.22, opacity: 0.0, ease: 'none',
-      scrollTrigger: {
-        trigger: '.hero', start: 'top top', end: '85% top', scrub: 0.55,
-        onUpdate: self => {
-          const el = document.getElementById('heroNearGlass');
-          if (!el) return;
-          const b = self.progress * 4.5;
-          el.style.filter = b < 0.15 ? 'none' : `blur(${b.toFixed(2)}px)`;
-        }
-      }
-    }
-  );
-  // Climax 3-Plane 2.5D Parallax: z-scene ribbon + z-near brushed titanium ledges
   gsap.fromTo('#climaxRibbonBg',
-    { y: -38 },
-    { y: 38, ease: 'none', scrollTrigger: { trigger: '#climaxSec', start: 'top bottom', end: 'bottom top', scrub: 0.6 } }
-  );
-  gsap.fromTo('#climaxNearTitanium',
-    { y: 74, scale: 1.08 },
-    { y: -18, scale: 1.0, ease: 'none', scrollTrigger: { trigger: '#climaxSec', start: 'top bottom', end: 'bottom bottom', scrub: 0.55 } }
+    { y: -32 },
+    { y: 32, ease: 'none', scrollTrigger: { trigger: '#climaxSec', start: 'top bottom', end: 'bottom top', scrub: 0.6 } }
   );
 
-  // Opposing Fine-Pointer Depth Parallax (z-scene +8px vs z-near -18px)
+  // Subtle minimalist pointer depth drift on the optical ribbon only
   if (hasFinePointer && !isTouchDevice) {
     const heroEl = document.getElementById('heroSec');
     const ribbonEl = document.getElementById('heroRibbonBg');
-    const wordmarkEl = document.getElementById('heroDepthWordmark');
-    const nearEl = document.getElementById('heroNearGlass');
-    const climaxEl = document.getElementById('climaxSec');
-    const climaxNearEl = document.getElementById('climaxNearTitanium');
-
-    if (heroEl && nearEl) {
-      const qRibX = gsap.quickTo(ribbonEl, 'x', { duration: 0.7, ease: 'power3.out' });
-      const qWordX = wordmarkEl ? gsap.quickTo(wordmarkEl, 'x', { duration: 0.65, ease: 'power3.out' }) : null;
-      const qNearX = gsap.quickTo(nearEl, 'x', { duration: 0.55, ease: 'power3.out' });
+    if (heroEl && ribbonEl) {
+      const qRibX = gsap.quickTo(ribbonEl, 'x', { duration: 0.75, ease: 'power3.out' });
       heroEl.addEventListener('pointermove', e => {
         const nx = (e.clientX / window.innerWidth) - 0.5;
-        qRibX(nx * 16);
-        if (qWordX) qWordX(nx * 6);
-        qNearX(nx * -34);
+        qRibX(nx * 18);
       }, { passive: true });
-      heroEl.addEventListener('pointerleave', () => {
-        qRibX(0); if (qWordX) qWordX(0); qNearX(0);
-      });
-    }
-    if (climaxEl && climaxNearEl) {
-      const qClimaxX = gsap.quickTo(climaxNearEl, 'x', { duration: 0.6, ease: 'power3.out' });
-      climaxEl.addEventListener('pointermove', e => {
-        const nx = (e.clientX / window.innerWidth) - 0.5;
-        qClimaxX(nx * -24);
-      }, { passive: true });
-      climaxEl.addEventListener('pointerleave', () => qClimaxX(0));
+      heroEl.addEventListener('pointerleave', () => qRibX(0));
     }
   }
 }
