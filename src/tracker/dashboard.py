@@ -103,7 +103,8 @@ CRAFT_RECIPES: dict[int, tuple[tuple[int, int], ...]] = {
     13452: ((13465, 2), (13466, 2), (8925, 1)),                # Эликсир мангуста
     13454: ((13463, 3), (13465, 1), (8925, 1)),                # Сильный эликсир тайной магии
     5634:  ((6370, 2), (3820, 1), (3372, 1)),                  # Зелье свободы действий
-    13444: ((13463, 3), (13467, 2), (8925, 1)),                # Сильнейшее зелье маны
+    13444: ((13463, 2), (13467, 1), (8925, 1)),                # Сильнейшее зелье маны (WoW: Forever hotfix)
+    250937: ((13463, 2), (13465, 1), (8925, 1)),               # Большое зелье взрывных чар (WoW: Forever hotfix)
     13455: ((13423, 3), (10620, 1), (8925, 1)),                # Сильное зелье каменного щита
     6149:  ((3358, 1), (3821, 1), (3372, 1)),                  # Сильное зелье маны
     13443: ((8838, 2), (8839, 2), (8925, 1)),                  # Высшее зелье маны
@@ -126,12 +127,20 @@ CRAFT_RECIPES: dict[int, tuple[tuple[int, int], ...]] = {
     9187:  ((8838, 1), (3821, 1), (8925, 1)),                  # Сильный эликсир ловкости
     9206:  ((8838, 1), (8846, 1), (8925, 1)),                  # Действенный эликсир силы
     9224:  ((8846, 1), (8845, 1), (8925, 1)),                  # Зелье истребления демонов
-    9264:  ((8845, 3), (8925, 1)),                             # Эликсир силы тьмы
+    9264:  ((8845, 2), (8925, 1)),                             # Эликсир силы тьмы (WoW: Forever hotfix)
     21546: ((4625, 3), (6371, 3), (8925, 1)),                  # Эликсир энергии Света
     9088:  ((8836, 1), (8839, 1), (8925, 1)),                  # Эликсир "Дар Артаса"
     13445: ((13423, 2), (8838, 1), (8925, 1)),                 # Сильный эликсир защиты
     13447: ((13463, 1), (13466, 2), (8925, 1)),                # Эликсир мудрецов
     13453: ((8846, 2), (13466, 2), (8925, 1)),                 # Эликсир грубой силы
+}
+
+# Verified in-game WoW: Forever hotfix overrides where Blizzard's `static-forever-eu`
+# API still returns pre-nerf reagent quantities/vials. Takes priority over `craft_recipes`.
+FOREVER_RECIPE_OVERRIDES: dict[int, tuple[tuple[tuple[int, int], ...], int, str]] = {
+    13444:  (((13463, 2), (13467, 1), (8925, 1)), 1, "Алхимия"),  # Сильнейшее зелье маны
+    250937: (((13463, 2), (13465, 1), (8925, 1)), 1, "Алхимия"),  # Большое зелье взрывных чар
+    9264:   (((8845, 2), (8925, 1)), 1, "Алхимия"),               # Эликсир силы тьмы
 }
 
 
@@ -609,9 +618,12 @@ def build_dashboard_data(
             avail_val = int(r["total_available"]) if r["total_available"] is not None else 0
             sample_val = int(r["sample_size"]) if r["sample_size"] is not None else 0
 
+            override_rec = FOREVER_RECIPE_OVERRIDES.get(iid)
             curated_reags = CRAFT_RECIPES.get(iid)
             db_rec = db_recipes.get(iid)
-            if db_rec is not None:
+            if override_rec is not None:
+                active_reags, out_qty, prof_ru = override_rec
+            elif db_rec is not None:
                 active_reags, out_qty, prof_ru = db_rec
             elif curated_reags is not None:
                 active_reags = curated_reags
